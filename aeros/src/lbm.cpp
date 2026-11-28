@@ -2729,11 +2729,13 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     const int outNb    = (latSign > 0) ? (dims[lat] - 2) : 1;
                     const int axA = (lat == 0) ? 1 : 0;
                     const int axB = (lat == 2) ? 1 : 2;
+                    const int nA = dims[axA];
+                    const int nB = dims[axB];
                     #ifdef _OPENMP
-                    #pragma omp parallel for collapse(2)
+                    #pragma omp parallel for
                     #endif
-                    for (int b = 0; b < dims[axB]; ++b) {
-                        for (int a = 0; a < dims[axA]; ++a) {
+                    for (int b = 0; b < nB; ++b) {
+                        for (int a = 0; a < nA; ++a) {
                             int p[3];
                             p[axA] = a; p[axB] = b; p[lat] = outCoord;
                             if (p[flowAxis] == mainInCoord) continue;
@@ -2803,11 +2805,13 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     const int inNb    = (latSign > 0) ? 1 : (dims[lat] - 2);
                     const int axA = (lat == 0) ? 1 : 0;
                     const int axB = (lat == 2) ? 1 : 2;
+                    const int nA = dims[axA];
+                    const int nB = dims[axB];
                     #ifdef _OPENMP
-                    #pragma omp parallel for collapse(2)
+                    #pragma omp parallel for
                     #endif
-                    for (int b = 0; b < dims[axB]; ++b) {
-                        for (int a = 0; a < dims[axA]; ++a) {
+                    for (int b = 0; b < nB; ++b) {
+                        for (int a = 0; a < nA; ++a) {
                             int p[3];
                             p[axA] = a; p[axB] = b; p[lat] = inCoord;
                             if (p[flowAxis] == mainOutCoord) continue;
