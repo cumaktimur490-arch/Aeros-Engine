@@ -32,6 +32,7 @@
 #include "model.h"
 #include "stl_loader.h"
 #include "ui_layout.h"
+#include "aero_ui_theme.h"
 #include "debug_log.h"
 #include "recent_files.h"
 #include "demo_geometry.h"
@@ -225,10 +226,11 @@ inline void draw(UiLayoutState& st) {
     const float H = (screen.y > 240.0f) ? screen.y : 600.0f;
     const float scale = (st.fontScale > 0.5f) ? st.fontScale : 1.0f;
 
+    const aeroui::ThemePalette& pal = aeroui::themePalette(st.theme);
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(W, H));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.055f, 0.065f, 0.080f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.075f, 0.085f, 0.105f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, pal.bgCanvas);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bgPanel);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
@@ -240,7 +242,7 @@ inline void draw(UiLayoutState& st) {
         ImGui::SetWindowFontScale(scale);
 
         // ----- Заголовок -----
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.85f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
         ImGui::SetWindowFontScale(scale * 1.9f);
         ImGui::TextUnformatted("AEROS ENGINE");
         ImGui::SetWindowFontScale(scale);

@@ -374,9 +374,15 @@ bool uiShowTree     = true;
 bool uiShowProps    = true;
 bool uiShowConsole  = true;
 int  uiSelectedLeaf = 9;    // «Поток и граничные условия» — стартовый узел
-int  uiTreeW        = 264;
-int  uiPropsW       = 470;
+int  uiTreeW        = 296;
+int  uiPropsW       = 440;
 int  uiBottomH      = 200;
+int  uiTheme        = 0;    // 0 = Engineering Graphite (Dark), 1 = ParaView Classic (Light)
+int  uiLayoutPreset = 0;    // 0 = ParaView Stacked, 1 = 3-Column CAE
+bool uiShowToolbar  = true;
+int  uiCenterSplit  = 0;
+float uiPipelineFrac    = 0.40f;
+float uiCenterSplitFrac = 0.64f;
 
 // v1.29.0 — фиксированный такт физики. 240 Гц по умолчанию: заметно выше
 // герцовки обычного монитора (60/144), но посильно для решателя на сетке 24^3.
@@ -394,3 +400,4 @@ float lbmPressureMin = 0.0f;
 float lbmPressureMax = 0.0f;
 float lbmResidualRho = 0.0f;
 float lbmResidualU   = 0.0f;
+int   settingsSchemaVersion = 0;

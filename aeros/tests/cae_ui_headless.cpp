@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"      // GImGui, ImGuiWindow::Collapsed — для проверки ветки Begin()==false
 #include "cae_ui.h"
+#include "aero_ui_widgets.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1207,6 +1208,117 @@ int main(int argc, char** argv) {
         check(g_imguiErrors == 0, b);
         g.ErrorCallback = nullptr;
         check(frameOk(1600.0f, 900.0f), "оболочка рисуется после переключения вкладок");
+    }
+
+    // =========================================================
+    section("14. AeroUI ParaView workbench: темы, раскладки, toolbar и split view");
+    // =========================================================
+    {
+        ImGuiContext& g = *GImGui;
+        g.ErrorCallback = countImguiErrors;
+        g_imguiErrors = 0;
+
+        // Темы 0 (Graphite Dark) и 1 (ParaView Light)
+        aeroui::applyTheme(0);
+        const ImVec4 darkBg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
+        aeroui::applyTheme(1);
+        const ImVec4 lightBg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
+        check(darkBg.x < 0.25f && lightBg.x > 0.80f, "переключение тем Graphite Dark <-> ParaView Light меняет палитру ImGui");
+
+        // Геометрия ParaView Stacked (layoutPreset=0) + toolbar + centerSplit
+        UiLayoutState pv;
+        pv.layoutPreset = 0;
+        pv.theme = 1;
+        pv.toolbar = true;
+        pv.centerSplit = 2;
+        pv.pipelineFrac = 0.44f;
+        pv.centerSplitFrac = 0.58f;
+        pv.panelsVisible = true;
+        pv.treePanel = true;
+        pv.propsPanel = true;
+        pv.bottomPanel = true;
+        const UiLayoutRects Lp = uiLayoutCompute(pv, 1600.0f, 900.0f);
+        check(Lp.toolbarVisible && Lp.toolbar.valid() && Lp.toolbar.y >= Lp.menu.y + Lp.menu.h,
+              "toolbar расположен под главным меню");
+        check(Lp.tree.valid() && Lp.props.valid(),
+              "в ParaView Stacked открыты Pipeline (tree) и Properties (props)");
+        check(std::fabs(Lp.tree.x - Lp.props.x) < 1.0f && Lp.props.y >= Lp.tree.y + Lp.tree.h,
+              "в ParaView Stacked Properties располагаются под Pipeline слева");
+        check(Lp.viewport.x >= Lp.tree.x + Lp.tree.w && Lp.secondaryVisible && Lp.viewportSecondary.valid(),
+              "при centerSplit=2 центральная область делится на 3D и вторичный вид");
+        check(Lp.spPipeline.valid() && Lp.spCenter.valid(),
+              "разделители spPipeline и spCenter активны");
+
+        // Перетаскивание разделителей через uiLayoutDragSize и повторный пересчёт геометрии
+        const float pipeH0 = Lp.tree.h;
+        const float pipePx = uiLayoutDragSize(pipeH0, 45.0f, false, 56.0f, 500.0f);
+        pv.pipelineFrac = pipePx / (Lp.tree.h + Lp.props.h);
+        const UiLayoutRects Lp2 = uiLayoutCompute(pv, 1600.0f, 900.0f);
+        check(Lp2.tree.h > pipeH0 + 20.0f, "перетаскивание spPipeline меняет высоту Pipeline");
+
+        const float vpW = uiLayoutDragSize(Lp.viewport.w, -80.0f, false, 220.0f, 1000.0f);
+        pv.centerSplitFrac = vpW / (Lp.viewport.w + Lp.viewportSecondary.w);
+        const UiLayoutRects Lp3 = uiLayoutCompute(pv, 1600.0f, 900.0f);
+        check(Lp3.viewport.w < Lp.viewport.w - 40.0f, "перетаскивание spCenter меняет ширину 3D и вторичного вида");
+
+        // Проверка баланса стека окон и виджетов AeroUI в обеих темах
+        for (int th = 0; th <= 1; ++th) {
+            aeroui::applyTheme(th);
+            pv.theme = th;
+            ImGui::NewFrame();
+            const UiLayoutRects R = uiLayoutCompute(pv, 1600.0f, 900.0f);
+            if (uiDockBeginToolbar(R.toolbar, 1.0f, th)) {
+                (void)aeroui::toolbarButton("tb_iso", aeroui::IconKind::Camera, "Iso", false, th);
+                (void)aeroui::toolbarButton("tb_play", aeroui::IconKind::Play, "Run", true, th);
+            }
+            uiDockEndToolbar();
+            if (uiDockBeginPanel("Pipeline", R.tree, 1.0f)) {
+                bool vis = true;
+                (void)aeroui::sectionHeader("Pipeline", th, true);
+                (void)aeroui::pipelineRow("r1", 1, aeroui::IconKind::Mesh, "Model", true, true, &vis, th, 0);
+            }
+            uiDockEndPanel();
+            if (uiDockBeginSecondaryView("SpreadSheet View", R.viewportSecondary, 1.0f)) {
+                static const float ys[4] = { 1e-1f, 2e-2f, 3e-3f, 4e-4f };
+                aeroui::drawEngineeringPlot("Res", ys, 4, IM_COL32(80, 180, 255, 255), 120.0f, th);
+            }
+            uiDockEndSecondaryView();
+            aeroui::drawOrientationGizmo(ImGui::GetBackgroundDrawList(),
+                                         ImVec2(R.viewport.x + 50, R.viewport.y + R.viewport.h - 50),
+                                         30.0f, 35.0f, 20.0f, th);
+            ImGui::Render();
+        }
+        check(g_imguiErrors == 0, "отрисовка AeroUI (toolbar + pipeline + plot + gizmo) без ошибок ImGui");
+        g.ErrorCallback = nullptr;
+
+        // Сохранение/восстановление ключей компоновки и тем
+        std::ostringstream oss;
+        uiLayoutWrite(oss, pv);
+        UiLayoutState restored;
+        std::istringstream iss(oss.str());
+        std::string line;
+        while (std::getline(iss, line)) {
+            size_t eq = line.find('=');
+            if (eq != std::string::npos)
+                uiLayoutApplyValue(restored, line.substr(0, eq).c_str(), line.substr(eq + 1).c_str());
+        }
+        check(restored.layoutPreset == pv.layoutPreset && restored.theme == pv.theme &&
+              restored.toolbar == pv.toolbar && restored.centerSplit == pv.centerSplit,
+              "новые ключи layoutPreset/layoutTheme/layoutToolbar/layoutCenterSplit сохраняются и восстанавливаются");
+        check(std::fabs(restored.pipelineFrac - pv.pipelineFrac) < 0.01f &&
+              std::fabs(restored.centerSplitFrac - pv.centerSplitFrac) < 0.01f,
+              "доли разделителей layoutPipelineFrac/layoutCenterFrac восстанавливаются");
+
+        UiLayoutState legacy;
+        uiLayoutApplyValue(legacy, "uiTheme", "1");
+        uiLayoutApplyValue(legacy, "uiLayoutPreset", "0");
+        uiLayoutApplyValue(legacy, "uiShowToolbar", "1");
+        uiLayoutApplyValue(legacy, "uiCenterSplit", "1");
+        check(legacy.theme == 1 && legacy.layoutPreset == 0 && legacy.toolbar && legacy.centerSplit == 1,
+              "ключи настроек uiTheme/uiLayoutPreset/uiShowToolbar/uiCenterSplit применяются к UiLayoutState");
+
+        // Восстановим тему 0 по умолчанию
+        aeroui::applyTheme(0);
     }
 
     ImGui::DestroyContext();

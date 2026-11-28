@@ -654,6 +654,43 @@ int main() {
 
         shutdownLBM();
         check(!lbmIsAsyncWorkerRunning(), "shutdownLBM останавливает асинхронный поток");
+        check(lbmRho.capacity() == 0 && lbmNx == 0, "shutdownLBM освобождает буферы LBM");
+    }
+
+    // --- Косой поток (az=-15, el=30) с флагманскими открытыми боковыми ГУ (v1.42) ---
+    {
+        shutdownLBM();
+        makeSphereCase(0.25f);
+        flowAzimuth = -15.0f;
+        flowElevation = 30.0f;
+        flowSpeed = 5.0f;
+        updateFlowParams();
+        lbmApplyFlagshipPreset();
+        lbmParams.domainPadding = 0.25f;
+        lbmParams.autoViscosity = true;
+        initLBM();
+        stepLBMCPU(200);
+
+        check(lbmBadPops == 0 && lbmULimited == 0,
+              "косой поток MRT+WALE+BFL: нулевое число битых популяций и отсечек скорости");
+        check(std::fabs(lbmAvgRho - 1.0f) < 0.01f,
+              "косой поток с открытыми боковыми границами не накапливает плотность у стенок");
+
+        const glm::vec3 pIn(center.x, lbmMinY + 0.1f * lbmCellSizeY, center.z);
+        const glm::vec3 pOut(center.x, lbmMinY - 0.1f * lbmCellSizeY, center.z);
+        const glm::vec3 vIn = getLBMVelocityWorld(pIn);
+        const glm::vec3 vOut = getLBMVelocityWorld(pOut);
+        check(glm::length(vIn - vOut) < 0.25f * flowSpeed,
+              "getLBMVelocityWorld плавно переходит через границу домена (нет скачка линий тока)");
+
+        glm::vec3 cvAng(0.0f);
+        bool cvOk = lbmControlVolumeForceWorld(&cvAng);
+        const glm::vec3 fdir = glm::normalize(glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz));
+        const float dragAng = glm::dot(cvAng, fdir);
+        check(cvOk && std::isfinite(dragAng) && dragAng > 0.0f,
+              "сопротивление по контрольному объёму при косом потоке положительно вдоль потока");
+
+        shutdownLBM();
     }
 
     std::printf("\n=== %s (проверок: %d, ошибок: %d) ===\n", g_failed == 0 ? "ФИЗИКА В ПОРЯДКЕ" : "ЕСТЬ ПРОВАЛЫ", g_checks, g_failed);

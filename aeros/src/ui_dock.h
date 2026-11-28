@@ -20,6 +20,7 @@
 #include <string>
 
 #include "ui_layout.h"
+#include "aero_ui_theme.h"
 #include "lang.h"
 
 // Флаги пристыкованной панели: нельзя двигать, менять размер, сворачивать в
@@ -67,6 +68,41 @@ inline bool uiDockBeginMenuBar(const UiRect& r, float fontScale) {
     return true;
 }
 inline void uiDockEndMenuBar() { ImGui::End(); }
+
+// -----------------------------------------------------
+// Главная панель инструментов (ParaView Toolbar) под меню.
+// Как и uiDockBeginMenuBar(): false означает, что окно уже закрыто.
+// -----------------------------------------------------
+inline bool uiDockBeginToolbar(const UiRect& r, float fontScale, int themeId = 0) {
+    if (!r.valid()) return false;
+    const aeroui::ThemePalette& p = aeroui::themePalette(themeId);
+    ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
+    ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bgToolbar);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
+    const bool open = ImGui::Begin("##AerosToolbar", nullptr,
+                                   uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (!open) { ImGui::End(); return false; }
+    if (fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
+    return true;
+}
+inline void uiDockEndToolbar() { ImGui::End(); }
+
+// -----------------------------------------------------
+// Вторичный вид в центре (Split View: Сходимость / SpreadSheet View).
+// -----------------------------------------------------
+inline bool uiDockBeginSecondaryView(const char* title, const UiRect& r, float fontScale) {
+    if (!r.valid()) return false;
+    ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
+    ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
+    const bool open = ImGui::Begin(title, nullptr, uiDockPanelFlags());
+    if (open && fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
+    return open;
+}
+inline void uiDockEndSecondaryView() { ImGui::End(); }
 
 // -----------------------------------------------------
 // Строка состояния — постоянная полоса у самого низа окна. Не закрывается,
@@ -134,18 +170,32 @@ inline void uiDockDrawSplitter(const char* id, const UiRect& track, bool vertica
     ImGui::PopID();
 }
 
-// Все три разделителя сразу (вызывается ПОСЛЕ панелей, чтобы ручки были сверху).
+// Все разделители (вызывается ПОСЛЕ панелей, чтобы ручки были сверху).
 inline void uiDockDrawSplitters(UiLayoutState& st, const UiLayoutRects& L) {
     if (st.maximized) return;
-    if (L.treeVisible)
+    if (L.treeVisible || (st.layoutPreset == 0 && L.propsVisible))
         uiDockDrawSplitter("tree", L.spTree, true, false, &st.treeW,
                            UiLayoutState::minTreeW(), UiLayoutState::maxTreeW());
-    if (L.propsVisible)
+    if (st.layoutPreset != 0 && L.propsVisible)
         uiDockDrawSplitter("props", L.spProps, true, true, &st.propsW,
                            UiLayoutState::minPropsW(), UiLayoutState::maxPropsW());
     if (L.bottomVisible)
         uiDockDrawSplitter("bottom", L.spBottom, false, false, &st.bottomH,
                            UiLayoutState::minBottomH(), UiLayoutState::maxBottomH());
+    if (L.spPipeline.valid() && (L.tree.h + L.props.h) > 10.0f) {
+        float pipePx = st.pipelineFrac * (L.tree.h + L.props.h);
+        const float totalH = L.tree.h + L.props.h;
+        uiDockDrawSplitter("pipeline", L.spPipeline, false, true, &pipePx,
+                           56.0f, std::max(64.0f, totalH - 64.0f));
+        st.pipelineFrac = std::min(std::max(pipePx / totalH, 0.18f), 0.80f);
+    }
+    if (L.spCenter.valid() && (L.viewport.w + L.viewportSecondary.w) > 10.0f) {
+        const float totalW = L.viewport.w + L.viewportSecondary.w;
+        float vpW = st.centerSplitFrac * totalW;
+        uiDockDrawSplitter("center", L.spCenter, true, false, &vpW,
+                           220.0f, std::max(240.0f, totalW - 200.0f));
+        st.centerSplitFrac = std::min(std::max(vpW / totalW, 0.30f), 0.85f);
+    }
 }
 
 // -----------------------------------------------------
@@ -155,28 +205,23 @@ inline void uiDockDrawSplitters(UiLayoutState& st, const UiLayoutRects& L) {
 // Кнопки-вкладки пространств. Возвращает true, если пространство сменилось.
 inline bool uiDockWorkspaceTabs(UiLayoutState& st) {
     bool changed = false;
+    const aeroui::ThemePalette& pal = aeroui::themePalette(st.theme);
     for (int i = 0; i < UI_WORKSPACE_COUNT; ++i) {
         if (i > 0) ImGui::SameLine(0.0f, 4.0f);
         const float w = (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f;
-        // Решение «подсвечивать ли кнопку» принимается ДО отрисовки и запоминается:
-        // сама кнопка меняет st.workspace, и прежний вариант (push до кнопки, pop
-        // после по тому же условию) при клике делал PopStyleColor(3) БЕЗ парного
-        // push. В отладочной сборке ImGui падал на ассерте «PopStyleColor() too
-        // many times», а в релизной (NDEBUG) стек стилей уезжал в отрицательный
-        // размер и молча портил цвета последующих виджетов — в частности, текст
-        // в панелях переставал отображаться.
         const bool styled = (st.workspace == i);
         if (styled) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.45f, 0.78f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.53f, 0.86f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.18f, 0.38f, 0.68f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, pal.accentHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accentActive);
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.textOnAccent);
         }
         char id[64];
         std::snprintf(id, sizeof(id), "%s##ws%d", uiWorkspaceName(i), i);
         if (ImGui::Button(id, ImVec2(w > 40.0f ? w : 40.0f, 0.0f))) {
             if (st.workspace != i) { st.workspace = i; changed = true; }
         }
-        if (styled) ImGui::PopStyleColor(3);
+        if (styled) ImGui::PopStyleColor(4);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", uiWorkspaceHint(i));
     }
     return changed;

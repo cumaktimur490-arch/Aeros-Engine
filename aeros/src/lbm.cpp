@@ -667,8 +667,9 @@ static void rebuildLBMTiles() {
     glm::vec3 flowDir;
     computeFlowAxis(flowAxis, flowSign, flowDir);
     const int Nx = lbmNx, Ny = lbmNy, Nz = lbmNz;
+    const int axisLen = (flowAxis == 0) ? Nx : ((flowAxis == 1) ? Ny : Nz);
     const int spongeN = (lbmParams.useFlagshipBoundaries && !lbmParams.periodicX)
-                      ? std::max(0, std::min(lbmParams.spongeLayers, Nx / 3)) : 0;
+                      ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3)) : 0;
 
     s_tileGrid[0] = (Nx + TILE_X - 1) / TILE_X;
     s_tileGrid[1] = (Ny + TILE_Y - 1) / TILE_Y;
@@ -1859,14 +1860,36 @@ void shutdownLBM() {
     s_cachedCVForceN = glm::vec3(0.0f);
     if (lbmInitialized) DBG_PHYS("LBM: остановлен на шаге %d", lbmCurrentStep);
     thermalShutdown();
-    lbmWallDist.clear();
-    lbmWallDist.shrink_to_fit();
-    s_nuT.clear();
-    s_nuT.shrink_to_fit();
-    s_lbmSDF.clear();
-    s_lbmSDF.shrink_to_fit();
-    s_tiles.clear();
-    s_tiles.shrink_to_fit();
+    auto releaseVec = [](auto& v) {
+        using V = std::decay_t<decltype(v)>;
+        V().swap(v);
+    };
+    releaseVec(f);
+    releaseVec(fNext);
+    releaseVec(lbmRho);
+    releaseVec(lbmUx);
+    releaseVec(lbmUy);
+    releaseVec(lbmUz);
+    releaseVec(lbmUxWorld);
+    releaseVec(lbmUyWorld);
+    releaseVec(lbmUzWorld);
+    releaseVec(lbmVorticityMag);
+    releaseVec(lbmQCriterion);
+    releaseVec(lbmPressure);
+    releaseVec(lbmTKEField);
+    releaseVec(lbmStrainMag);
+    releaseVec(lbmIsSolid);
+    releaseVec(lbmIsGround);
+    releaseVec(lbmWallDist);
+    releaseVec(s_nuT);
+    releaseVec(s_lbmSDF);
+    releaseVec(s_tiles);
+    s_workerState = LBMFieldState{};
+    {
+        std::lock_guard<std::mutex> lk(s_snapMtx);
+        s_readySnap = LBMFieldState{};
+    }
+    lbmNx = lbmNy = lbmNz = 0;
     lbmInitialized = false;
     sHasBody = false;
     lbmCurrentStep = 0;
@@ -1977,13 +2000,15 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
     const LBMTurbulenceModel turbMode = lbmEffectiveTurbulenceModel();
     const bool flagshipBC = lbmParams.useFlagshipBoundaries;
     const bool useBFL = lbmParams.useCurvedBoundary && ((int)s_lbmSDF.size() == total);
+    const int axisLen = (flowAxis == 0) ? Nx : ((flowAxis == 1) ? Ny : Nz);
     const int spongeN = (flagshipBC && !lbmParams.periodicX)
-                      ? std::max(0, std::min(lbmParams.spongeLayers, Nx / 3)) : 0;
+                      ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3)) : 0;
     const float spongeStr = std::max(0.0f, std::min(lbmParams.spongeStrength, 2.0f));
     const float CsCfg = glm::clamp(std::isfinite(lbmParams.smagorinskyC) ? lbmParams.smagorinskyC : 0.12f, 0.0f, 0.3f);
     const float CwCfg = glm::clamp(std::isfinite(lbmParams.waleC) ? lbmParams.waleC : 0.325f, 0.0f, 0.6f);
 
     // Таблицы зеркального отражения по одной оси (для свободного скольжения на боковых стенках)
+    static const int reflX[19] = { 0, 2,1, 3,4, 5,6, 10,9,8,7, 14,13,12,11, 15,16,17,18 };
     static const int reflY[19] = { 0, 1,2, 4,3, 5,6, 9,10,7,8, 11,12,13,14, 17,18,15,16 };
     static const int reflZ[19] = { 0, 1,2, 3,4, 6,5, 7,8,9,10, 13,14,11,12, 17,18,15,16 };
 
@@ -2560,15 +2585,25 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                                 float* __restrict dstCell = fNextPtr + (size_t)qi * totalSz + (size_t)dest;
                                 if (sx < 0 || sx >= Nx || sy < 0 || sy >= Ny || sz < 0 || sz >= Nz) {
                                     if (flagshipBC) {
-                                        bool oobX = (sx < 0 || sx >= Nx);
-                                        bool oobY = (sy < 0 || sy >= Ny);
-                                        bool oobZ = (sz < 0 || sz >= Nz);
-                                        if (!oobX && oobY && !oobZ) {
-                                            *dstCell = fPtr[(size_t)reflY[qi] * totalSz + (size_t)dest];
-                                        } else if (!oobX && !oobY && oobZ) {
-                                            *dstCell = fPtr[(size_t)reflZ[qi] * totalSz + (size_t)dest];
-                                        } else if (!oobX && oobY && oobZ) {
-                                            *dstCell = fPtr[(size_t)reflY[reflZ[qi]] * totalSz + (size_t)dest];
+                                        const bool oob[3] = {
+                                            (sx < 0 || sx >= Nx),
+                                            (sy < 0 || sy >= Ny),
+                                            (sz < 0 || sz >= Nz)
+                                        };
+                                        const float stepInVec[3] = { stepInUx, stepInUy, stepInUz };
+                                        bool hasAngledLat = false;
+                                        for (int ax = 0; ax < 3; ++ax) {
+                                            if (ax != flowAxis && oob[ax] && std::fabs(stepInVec[ax]) > 1e-4f) {
+                                                hasAngledLat = true;
+                                                break;
+                                            }
+                                        }
+                                        if (!oob[flowAxis] && !hasAngledLat) {
+                                            int rq = qi;
+                                            if (oob[0]) rq = reflX[rq];
+                                            if (oob[1]) rq = reflY[rq];
+                                            if (oob[2]) rq = reflZ[rq];
+                                            *dstCell = fPtr[(size_t)rq * totalSz + (size_t)dest];
                                         } else {
                                             *dstCell = fPtr[(size_t)qi * totalSz + (size_t)dest];
                                         }
@@ -2650,7 +2685,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                         fNextPtr[(size_t)qi * totalSz + (size_t)cellInlet] = feqIn + fneq;
                     }
                 };
-                auto applyNonEqOutlet = [&](int cellOut, int cellNb) {
+                auto applyNonEqOutlet = [&](int cellOut, int cellNb, int outAxis, int outSign) {
                     if (cellNb < 0 || cellNb >= total || solidPtr[cellNb] || groundPtr[cellNb]) return;
                     float rhoNb = 0.0f, uxNb = 0.0f, uyNb = 0.0f, uzNb = 0.0f;
                     for (int qi = 0; qi < Q; ++qi) {
@@ -2665,14 +2700,51 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     uxNb *= invR; uyNb *= invR; uzNb *= invR;
                     float usNb = uxNb*uxNb + uyNb*uyNb + uzNb*uzNb;
                     if (usNb > 0.08f) { float sc = sqrtf(0.08f/usNb); uxNb*=sc; uyNb*=sc; uzNb*=sc; usNb = 0.08f; }
+                    // Неотражающее выходное давление при конвективном выходе гасит
+                    // стартовую акустическую волну и не даёт ложного отрицательного drag.
+                    const float rhoOut = lbmParams.useConvectiveOutlet
+                                       ? (0.80f * rhoNb + 0.20f * 1.0f) : 1.0f;
                     for (int qi = 0; qi < Q; ++qi) {
-                        if (c[qi][flowAxis] * flowSign >= 0) continue;
-                        float feqOut = equilibriumKernel(qi, 1.0f, uxNb, uyNb, uzNb, usNb);
+                        if (c[qi][outAxis] * outSign >= 0) continue;
+                        float feqOut = equilibriumKernel(qi, rhoOut, uxNb, uyNb, uzNb, usNb);
                         float feqNb  = equilibriumKernel(qi, rhoNb, uxNb, uyNb, uzNb, usNb);
                         float fneq   = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb] - feqNb;
                         fNextPtr[(size_t)qi * totalSz + (size_t)cellOut] = feqOut + fneq;
                     }
                 };
+
+                // Боковые открытые границы при косом обдуве (flowAzimuth/flowElevation != 0):
+                // наветренная грань впускает поток, подветренная выпускает без отражения от «стенки».
+                const float stepInVec[3] = { stepInUx, stepInUy, stepInUz };
+                const int dims[3] = { Nx, Ny, Nz };
+                const int mainInCoord  = (flowSign > 0) ? 0 : (dims[flowAxis] - 1);
+                const int mainOutCoord = (flowSign > 0) ? (dims[flowAxis] - 1) : 0;
+                for (int lat = 0; lat < 3; ++lat) {
+                    if (lat == flowAxis) continue;
+                    if (lat == 0 && lbmParams.periodicX) continue;
+                    if (lat == 2 && lbmParams.periodicZ) continue;
+                    if (std::fabs(stepInVec[lat]) <= 1e-4f) continue;
+                    const int latSign = (stepInVec[lat] > 0.0f) ? 1 : -1;
+                    const int outCoord = (latSign > 0) ? (dims[lat] - 1) : 0;
+                    const int outNb    = (latSign > 0) ? (dims[lat] - 2) : 1;
+                    const int axA = (lat == 0) ? 1 : 0;
+                    const int axB = (lat == 2) ? 1 : 2;
+                    #ifdef _OPENMP
+                    #pragma omp parallel for collapse(2)
+                    #endif
+                    for (int b = 0; b < dims[axB]; ++b) {
+                        for (int a = 0; a < dims[axA]; ++a) {
+                            int p[3];
+                            p[axA] = a; p[axB] = b; p[lat] = outCoord;
+                            if (p[flowAxis] == mainInCoord) continue;
+                            const int cOut = (p[2]*Ny + p[1])*Nx + p[0];
+                            if (solidPtr[cOut] || groundPtr[cOut]) continue;
+                            p[lat] = outNb;
+                            const int cNb = (p[2]*Ny + p[1])*Nx + p[0];
+                            applyNonEqOutlet(cOut, cNb, lat, latSign);
+                        }
+                    }
+                }
 
                 if (flowAxis == 0) {
                     const int ix = (flowSign > 0) ? 0 : Nx-1;
@@ -2684,10 +2756,10 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     #endif
                     for (int z = 0; z < Nz; ++z)
                         for (int y = 0; y < Ny; ++y) {
+                            const int cOut = (z*Ny + y)*Nx + ox;
+                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (z*Ny + y)*Nx + oxNb, 0, flowSign);
                             const int cIn = (z*Ny + y)*Nx + ix;
                             if (!solidPtr[cIn] && !groundPtr[cIn]) applyNonEqInlet(cIn, (z*Ny + y)*Nx + ixNb);
-                            const int cOut = (z*Ny + y)*Nx + ox;
-                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (z*Ny + y)*Nx + oxNb);
                         }
                 } else if (flowAxis == 1) {
                     const int iy = (flowSign > 0) ? 0 : Ny-1;
@@ -2699,10 +2771,10 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     #endif
                     for (int z = 0; z < Nz; ++z)
                         for (int x = 0; x < Nx; ++x) {
+                            const int cOut = (z*Ny + oy)*Nx + x;
+                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (z*Ny + oyNb)*Nx + x, 1, flowSign);
                             const int cIn = (z*Ny + iy)*Nx + x;
                             if (!solidPtr[cIn] && !groundPtr[cIn]) applyNonEqInlet(cIn, (z*Ny + iyNb)*Nx + x);
-                            const int cOut = (z*Ny + oy)*Nx + x;
-                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (z*Ny + oyNb)*Nx + x);
                         }
                 } else {
                     const int iz = (flowSign > 0) ? 0 : Nz-1;
@@ -2714,11 +2786,38 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     #endif
                     for (int y = 0; y < Ny; ++y)
                         for (int x = 0; x < Nx; ++x) {
+                            const int cOut = (oz*Ny + y)*Nx + x;
+                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (ozNb*Ny + y)*Nx + x, 2, flowSign);
                             const int cIn = (iz*Ny + y)*Nx + x;
                             if (!solidPtr[cIn] && !groundPtr[cIn]) applyNonEqInlet(cIn, (izNb*Ny + y)*Nx + x);
-                            const int cOut = (oz*Ny + y)*Nx + x;
-                            if (!solidPtr[cOut] && !groundPtr[cOut]) applyNonEqOutlet(cOut, (ozNb*Ny + y)*Nx + x);
                         }
+                }
+
+                for (int lat = 0; lat < 3; ++lat) {
+                    if (lat == flowAxis) continue;
+                    if (lat == 0 && lbmParams.periodicX) continue;
+                    if (lat == 2 && lbmParams.periodicZ) continue;
+                    if (std::fabs(stepInVec[lat]) <= 1e-4f) continue;
+                    const int latSign = (stepInVec[lat] > 0.0f) ? 1 : -1;
+                    const int inCoord = (latSign > 0) ? 0 : (dims[lat] - 1);
+                    const int inNb    = (latSign > 0) ? 1 : (dims[lat] - 2);
+                    const int axA = (lat == 0) ? 1 : 0;
+                    const int axB = (lat == 2) ? 1 : 2;
+                    #ifdef _OPENMP
+                    #pragma omp parallel for collapse(2)
+                    #endif
+                    for (int b = 0; b < dims[axB]; ++b) {
+                        for (int a = 0; a < dims[axA]; ++a) {
+                            int p[3];
+                            p[axA] = a; p[axB] = b; p[lat] = inCoord;
+                            if (p[flowAxis] == mainOutCoord) continue;
+                            const int cIn = (p[2]*Ny + p[1])*Nx + p[0];
+                            if (solidPtr[cIn] || groundPtr[cIn]) continue;
+                            p[lat] = inNb;
+                            const int cNb = (p[2]*Ny + p[1])*Nx + p[0];
+                            applyNonEqInlet(cIn, cNb);
+                        }
+                    }
                 }
             } else {
                 if (flowAxis == 0) {
@@ -3402,27 +3501,43 @@ glm::vec3 getLBMVelocityLB(const glm::vec3& worldPos) {
 }
 
 glm::vec3 getLBMVelocityWorld(const glm::vec3& worldPos) {
-    if (!lbmInitialized) return glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz);
-    if (worldPos.x < lbmMinX || worldPos.x > lbmMaxX || worldPos.y < lbmMinY || worldPos.y > lbmMaxY || worldPos.z < lbmMinZ || worldPos.z > lbmMaxZ)
-        return glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz);
+    const glm::vec3 vFree(flowParams.vx, flowParams.vy, flowParams.vz);
+    if (!lbmInitialized) return vFree;
+    if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.y) || !std::isfinite(worldPos.z)) return vFree;
+
+    const float pad = 2.0f * std::max({lbmCellSizeX, lbmCellSizeY, lbmCellSizeZ, 1e-6f});
+    const glm::vec3 clamped(
+        glm::clamp(worldPos.x, lbmMinX, lbmMaxX),
+        glm::clamp(worldPos.y, lbmMinY, lbmMaxY),
+        glm::clamp(worldPos.z, lbmMinZ, lbmMaxZ));
+    const float distOut = glm::length(worldPos - clamped);
+    if (distOut >= pad) return vFree;
+
     // Проверка на твердое тело — возвращаем 0, а не freestream*0.1
-    if (isLBMSolidWorld(worldPos)) return glm::vec3(0.0f);
+    if (distOut == 0.0f && isLBMSolidWorld(clamped)) return glm::vec3(0.0f);
 
-    glm::vec3 vLB = getLBMVelocityLB(worldPos);
+    glm::vec3 vLB = getLBMVelocityLB(clamped);
     float mag2 = vLB.x*vLB.x + vLB.y*vLB.y + vLB.z*vLB.z;
-    if (mag2 < 1e-12f) return glm::vec3(0.0f); // в погранслое — 0, физично
+    glm::vec3 vWorld(0.0f);
+    if (mag2 >= 1e-12f) {
+        float inUx, inUy, inUz;
+        computeInletVelocityLB(inUx, inUy, inUz);
+        float U0mag = std::sqrt(inUx*inUx + inUy*inUy + inUz*inUz);
+        if (!std::isfinite(U0mag) || U0mag < 1e-6f) U0mag = 0.08f;
+        float scale = flowSpeed / U0mag;
+        if (!std::isfinite(scale) || scale > 1000.0f) scale = 20.0f;
+        vWorld = vLB * scale;
+        if (!std::isfinite(vWorld.x)) vWorld = vFree;
+        float maxV = flowSpeed * 2.0f; // ограничим 2*Vinf
+        float mag = glm::length(vWorld);
+        if (mag > maxV) vWorld *= maxV / mag;
+    }
 
-    float inUx, inUy, inUz;
-    computeInletVelocityLB(inUx, inUy, inUz);
-    float U0mag = std::sqrt(inUx*inUx + inUy*inUy + inUz*inUz);
-    if (!std::isfinite(U0mag) || U0mag < 1e-6f) U0mag = 0.08f;
-    float scale = flowSpeed / U0mag;
-    if (!std::isfinite(scale) || scale > 1000.0f) scale = 20.0f;
-    glm::vec3 vWorld = vLB * scale;
-    if (!std::isfinite(vWorld.x)) return glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz);
-    float maxV = flowSpeed * 2.0f; // ограничим 2*Vinf
-    float mag = glm::length(vWorld);
-    if (mag > maxV) vWorld *= maxV / mag;
+    if (distOut > 0.0f) {
+        float t = distOut / pad;
+        t = t * t * (3.0f - 2.0f * t);
+        return glm::mix(vWorld, vFree, t);
+    }
     return vWorld;
 }
 

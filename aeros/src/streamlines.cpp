@@ -130,6 +130,44 @@ void computeStreamlines() {
     else up = glm::normalize(up);
 
     // Аэродинамический сидинг: передняя кромка + зоны отрыва
+    const bool useLBMDom = (lbmParams.enabled && lbmInitialized &&
+                            lbmMaxX > lbmMinX && lbmMaxY > lbmMinY && lbmMaxZ > lbmMinZ);
+    const float lbmPadCell = useLBMDom
+        ? 1.5f * std::max({lbmCellSizeX, lbmCellSizeY, lbmCellSizeZ, 1e-6f}) : 0.0f;
+    const glm::vec3 domMin(lbmMinX + lbmPadCell, lbmMinY + lbmPadCell, lbmMinZ + lbmPadCell);
+    const glm::vec3 domMax(lbmMaxX - lbmPadCell, lbmMaxY - lbmPadCell, lbmMaxZ - lbmPadCell);
+
+    auto projectIntoLBMDomain = [&](glm::vec3& pt) -> bool {
+        if (!useLBMDom) return true;
+        if (domMin.x >= domMax.x || domMin.y >= domMax.y || domMin.z >= domMax.z) return false;
+        if (pt.x >= domMin.x && pt.x <= domMax.x &&
+            pt.y >= domMin.y && pt.y <= domMax.y &&
+            pt.z >= domMin.z && pt.z <= domMax.z) {
+            return true;
+        }
+        float tMin = -1e30f, tMax = 1e30f;
+        for (int ax = 0; ax < 3; ++ax) {
+            float d = flowDir[ax];
+            if (std::fabs(d) < 1e-6f) {
+                if (pt[ax] < domMin[ax] || pt[ax] > domMax[ax]) return false;
+            } else {
+                float t1 = (domMin[ax] - pt[ax]) / d;
+                float t2 = (domMax[ax] - pt[ax]) / d;
+                if (t1 > t2) std::swap(t1, t2);
+                tMin = std::max(tMin, t1);
+                tMax = std::min(tMax, t2);
+                if (tMin > tMax) return false;
+            }
+        }
+        if (tMax <= 0.0f) return false;
+        float tEnter = std::max(0.0f, tMin);
+        float tMid = std::min(tMax, tEnter + 0.05f * (tMax - tEnter));
+        pt += flowDir * tMid;
+        return (pt.x >= lbmMinX && pt.x <= lbmMaxX &&
+                pt.y >= lbmMinY && pt.y <= lbmMaxY &&
+                pt.z >= lbmMinZ && pt.z <= lbmMaxZ);
+    };
+
     float startDist = maxDim * 1.1f;
     if (!std::isfinite(startDist)) startDist = 1.0f;
     glm::vec3 startPlaneCenter = center - flowDir * startDist;
@@ -139,6 +177,10 @@ void computeStreamlines() {
     if (!std::isfinite(startPlaneCenter.x)) startPlaneCenter = center - flowDir*maxDim;
 
     float spread = maxDim * 0.85f;
+    if (useLBMDom) {
+        const float domSpan = std::min({lbmMaxX - lbmMinX, lbmMaxY - lbmMinY, lbmMaxZ - lbmMinZ});
+        spread = std::min(spread, 0.44f * domSpan);
+    }
     if (!std::isfinite(spread) || spread < 1e-6f) spread = 1.0f;
     int grid = (int)ceilf(sqrtf((float)numStreamlines * 1.3f)); // +30% для отбраковки внутри
     if (grid < 1) grid = 1;
@@ -161,6 +203,7 @@ void computeStreamlines() {
             fy = fy*0.5f + fyCos*0.5f;
             glm::vec3 sp = startPlaneCenter + right*(fx*spread) + up*(fy*spread);
             if (!std::isfinite(sp.x)) continue;
+            if (!projectIntoLBMDomain(sp)) continue;
             if (!g_distanceField.empty() && sampleSDFCPU(sp) <= 0.0f) continue;
             // Дополнительный фильтр: не стартуем слишком далеко от оси тела (экономия)
             glm::vec3 toCenter = sp - center;
@@ -188,6 +231,7 @@ void computeStreamlines() {
                 glm::vec3 offset = right * (cosf(ang)*radius) + up * (sinf(ang)*radius);
                 glm::vec3 sp = LE + offset - flowDir * maxDim*0.3f;
                 if (!std::isfinite(sp.x)) continue;
+                if (!projectIntoLBMDomain(sp)) continue;
                 if (!g_distanceField.empty() && sampleSDFCPU(sp) <= 0.0f) continue;
                 startPoints.push_back(sp);
             }
@@ -233,6 +277,10 @@ void computeStreamlines() {
         float dt = baseCfg * tChar;
 
         int stagnationCounter = 0;
+        int bounceCount = 0;
+        int reversalCount = 0;
+        bool hasPrevSeg = false;
+        glm::vec3 prevSegDir(0.0f);
         for (int s = 0; s < streamlineSteps; s++) {
             glm::vec3 v = safeVelocity(p, flowParams);
             if (!std::isfinite(v.x)) break;
@@ -282,9 +330,11 @@ void computeStreamlines() {
             if (!std::isfinite(pNext.x)) break;
 
             // Коллизия с телом — скольжение
+            bool hitBody = false;
             if (!g_distanceField.empty()) {
                 float d = sampleSDFCPU(pNext);
                 if (d <= 0.0f) {
+                    hitBody = true;
                     glm::vec3 n = sdfNormalCPU(pNext);
                     float nl = glm::length(n);
                     if (nl > 1e-6f) {
@@ -304,17 +354,44 @@ void computeStreamlines() {
                     } else break;
                 }
             }
+            if (hitBody) {
+                bounceCount++;
+                if (bounceCount >= 3) break;
+            } else {
+                bounceCount = 0;
+            }
 
             if (aeroGroundEffect && pNext.y < groundY) {
                 pNext.y = groundY + flowParams.cellSizeY*0.6f;
             }
 
-            float bigMargin = maxDim * 2.8f;
-            if (!std::isfinite(bigMargin)) bigMargin = 10.0f;
-            if (pNext.x < flowParams.minX - bigMargin || pNext.x > flowParams.maxX + bigMargin ||
-                pNext.y < flowParams.minY - bigMargin || pNext.y > flowParams.maxY + bigMargin ||
-                pNext.z < flowParams.minZ - bigMargin || pNext.z > flowParams.maxZ + bigMargin)
-                break;
+            if (useLBMDom) {
+                if (pNext.x < lbmMinX || pNext.x > lbmMaxX ||
+                    pNext.y < lbmMinY || pNext.y > lbmMaxY ||
+                    pNext.z < lbmMinZ || pNext.z > lbmMaxZ)
+                    break;
+            } else {
+                float bigMargin = maxDim * 2.8f;
+                if (!std::isfinite(bigMargin)) bigMargin = 10.0f;
+                if (pNext.x < flowParams.minX - bigMargin || pNext.x > flowParams.maxX + bigMargin ||
+                    pNext.y < flowParams.minY - bigMargin || pNext.y > flowParams.maxY + bigMargin ||
+                    pNext.z < flowParams.minZ - bigMargin || pNext.z > flowParams.maxZ + bigMargin)
+                    break;
+            }
+
+            glm::vec3 segVec = pNext - prev;
+            float segLen = glm::length(segVec);
+            if (segLen > 1e-8f) {
+                glm::vec3 segDir = segVec / segLen;
+                if (hasPrevSeg && glm::dot(segDir, prevSegDir) < -0.35f) {
+                    reversalCount++;
+                    if (reversalCount >= 2) break;
+                } else {
+                    reversalCount = 0;
+                }
+                prevSegDir = segDir;
+                hasPrevSeg = true;
+            }
 
             // Терминация по вихрю: проверяем только на поздних шагах, чтобы не тратить
             // два лишних трилинейных поиска по сетке на каждом шаге.

@@ -58,6 +58,7 @@
 #include "results_view.h"
 #include "ui_layout.h"
 #include "ui_dock.h"
+#include "aero_ui_theme.h"
 
 // -----------------------------------------------------
 // Состояние CAE-интерфейса: сетка, выбранное поле, шкала, проба, срез, график.
@@ -1935,9 +1936,13 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
             }
             ImGui::Separator();
             if (ImGui::MenuItem(_TR("Main menu", "Главное меню"), nullptr, st.menuBar)) st.menuBar = !st.menuBar;
-            if (ImGui::MenuItem(_TR("Project tree (left)", "Дерево проекта (слева)"), nullptr, st.treePanel))
+            if (ImGui::MenuItem(_TR("Toolbar", "Панель инструментов"), nullptr, st.toolbar)) {
+                st.toolbar = !st.toolbar;
+                uiShowToolbar = st.toolbar;
+            }
+            if (ImGui::MenuItem(_TR("Project tree / Pipeline", "Дерево / Pipeline Browser"), nullptr, st.treePanel))
                 st.treePanel = !st.treePanel;
-            if (ImGui::MenuItem(_TR("Properties (right)", "Свойства (справа)"), nullptr, st.propsPanel))
+            if (ImGui::MenuItem(_TR("Properties", "Свойства"), nullptr, st.propsPanel))
                 st.propsPanel = !st.propsPanel;
             if (ImGui::MenuItem(_TR("Bottom tabs", "Нижние вкладки"), nullptr, st.bottomPanel))
                 st.bottomPanel = !st.bottomPanel;
@@ -1948,6 +1953,53 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
             if (ImGui::MenuItem(_TR("Maximize viewport", "Вид на всё окно"), "Ctrl+M", st.maximized)) {
                 st.maximized = !st.maximized;
                 caeLog(0, "интерфейс", "3D-вид: %s", st.maximized ? "на всё окно" : "в доке");
+            }
+            ImGui::Separator();
+            if (ImGui::BeginMenu(_TR("Theme", "Тема оформления"))) {
+                if (ImGui::MenuItem(_TR("Engineering Graphite (Dark)", "Инженерный графит (тёмная)"),
+                                    nullptr, st.theme == aeroui::ThemeGraphiteDark)) {
+                    st.theme = aeroui::ThemeGraphiteDark;
+                    uiTheme = st.theme;
+                    aeroui::applyTheme(st.theme);
+                    bgColor = aeroui::themePalette(st.theme).suggestedViewportBg;
+                }
+                if (ImGui::MenuItem(_TR("ParaView Classic (Light)", "ParaView Classic (светлая)"),
+                                    nullptr, st.theme == aeroui::ThemeParaViewLight)) {
+                    st.theme = aeroui::ThemeParaViewLight;
+                    uiTheme = st.theme;
+                    aeroui::applyTheme(st.theme);
+                    bgColor = aeroui::themePalette(st.theme).suggestedViewportBg;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(_TR("Layout preset", "Компоновка панелей"))) {
+                if (ImGui::MenuItem(_TR("ParaView (Pipeline + Properties left)",
+                                        "ParaView (Pipeline + Свойства слева)"),
+                                    nullptr, st.layoutPreset == 0)) {
+                    st.layoutPreset = 0;
+                    uiLayoutPreset = 0;
+                }
+                if (ImGui::MenuItem(_TR("3-Column CAE (Tree left, Props right)",
+                                        "3 колонки САПР (Дерево слева, Свойства справа)"),
+                                    nullptr, st.layoutPreset == 1)) {
+                    st.layoutPreset = 1;
+                    uiLayoutPreset = 1;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(_TR("Split View", "Разделение вида"))) {
+                if (ImGui::MenuItem(_TR("Single 3D View", "Один 3D-вид"), nullptr, st.centerSplit == 0)) {
+                    st.centerSplit = 0; uiCenterSplit = 0;
+                }
+                if (ImGui::MenuItem(_TR("3D | Convergence Plots", "3D | Графики сходимости"),
+                                    nullptr, st.centerSplit == 1)) {
+                    st.centerSplit = 1; uiCenterSplit = 1;
+                }
+                if (ImGui::MenuItem(_TR("3D | SpreadSheet View", "3D | Таблица SpreadSheet"),
+                                    nullptr, st.centerSplit == 2)) {
+                    st.centerSplit = 2; uiCenterSplit = 2;
+                }
+                ImGui::EndMenu();
             }
             ImGui::Separator();
             if (ImGui::BeginMenu(_TR("Font scale", "Масштаб шрифта"))) {
@@ -2197,13 +2249,19 @@ inline void caeHandleShortcuts(UiLayoutState& st) {
 // чтобы остальные части движка видели согласованные значения.
 // -----------------------------------------------------
 inline void caeSyncLegacyLayout(const UiLayoutState& st) {
-    uiDocked      = st.panelsVisible;
-    uiShowTree    = st.panelsVisible && st.treePanel;
-    uiShowProps   = st.panelsVisible && st.propsPanel;
-    uiShowConsole = st.panelsVisible && st.bottomPanel;
-    uiTreeW       = (int)st.treeW;
-    uiPropsW      = (int)st.propsW;
-    uiBottomH     = (int)st.bottomH;
+    uiDocked          = st.panelsVisible;
+    uiShowTree        = st.panelsVisible && st.treePanel;
+    uiShowProps       = st.panelsVisible && st.propsPanel;
+    uiShowConsole     = st.panelsVisible && st.bottomPanel;
+    uiTreeW           = (int)st.treeW;
+    uiPropsW          = (int)st.propsW;
+    uiBottomH         = (int)st.bottomH;
+    uiTheme           = st.theme;
+    uiLayoutPreset    = st.layoutPreset;
+    uiShowToolbar     = st.toolbar;
+    uiCenterSplit     = st.centerSplit;
+    uiPipelineFrac    = st.pipelineFrac;
+    uiCenterSplitFrac = st.centerSplitFrac;
     if (st.fontScale > 0.5f) uiScale = st.fontScale;
 }
 

@@ -41,6 +41,7 @@
 #include "gl_utils.h"
 #include "input.h"
 #include "ui.h"
+#include "aero_ui_theme.h"
 #include "vulkan_scene.h"
 #include "ui_layout.h"   // v1.31.0 — компоновка оболочки CAD/CAE (сохранение между запусками)
 #include "model.h"
@@ -837,13 +838,27 @@ int main(int argc, char** argv) {
 
     // Try load settings
     const bool hasIniSettings = aeroSaveSettings && std::ifstream("aeros_settings.ini").good();
+    if (!cliPresetExplicit && !isLiteMode()) {
+        lbmApplyFlagshipPreset();
+    }
     if (aeroSaveSettings) {
         loadSettings("aeros_settings.ini");
         std::cout << "[Settings] Loaded aeros_settings.ini if exists" << std::endl;
     }
     if (!hasIniSettings && !cliPresetExplicit && !isLiteMode()) {
         lbmApplyFlagshipPreset();
+        settingsSchemaVersion = 2;
         std::cout << "[Main] First-run Flagship LBM preset enabled (MRT + WALE + BFL)" << std::endl;
+    } else if (hasIniSettings && settingsSchemaVersion < 2 && !cliPresetExplicit && !isLiteMode()) {
+        if (lbmParams.collisionMode == (int)LBMCollisionMode::BGK) {
+            bool keepEnabled = lbmParams.enabled;
+            lbmApplyFlagshipPreset();
+            lbmParams.enabled = keepEnabled;
+            DBG_INFO("миграция aeros_settings.ini: устаревший режим BGK переведён на MRT + WALE + BFL");
+        }
+        aeroShowVortexTubes = false;
+        aeroVolumetricEnabled = false;
+        settingsSchemaVersion = 2;
     }
 
     // v1.34.0 — стартовый экран (главное меню) показывается только если так
@@ -1107,13 +1122,17 @@ int main(int argc, char** argv) {
     // v1.19.0: Initialize localization with Cyrillic font support
     initLocalization();
 
-    ImGui::StyleColorsDark();
-    // Improve ImGui style for v1.19.0
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 4.0f;
-    style.FrameRounding = 3.0f;
-    style.GrabRounding = 3.0f;
-    style.ScrollbarRounding = 3.0f;
+    {
+        UiLayoutState& stInit = uiLayoutState();
+        stInit.theme = uiTheme;
+        stInit.layoutPreset = uiLayoutPreset;
+        stInit.toolbar = uiShowToolbar;
+        stInit.centerSplit = uiCenterSplit;
+        stInit.pipelineFrac = uiPipelineFrac;
+        stInit.centerSplitFrac = uiCenterSplitFrac;
+        stInit.clampToScreen((float)display_w, (float)display_h);
+    }
+    aeroui::applyTheme(uiTheme);
 
     // v1.33.0 — у каждого бэкенда свой ввод и свой рисовальщик интерфейса.
     // Для Vulkan типы Vulkan нужны только рендереру: main.cpp вызывает

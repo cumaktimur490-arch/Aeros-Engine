@@ -481,6 +481,12 @@ extern int  uiSelectedLeaf;  // выбранный узел дерева (пан
 extern int  uiTreeW;         // ширина дерева, px
 extern int  uiPropsW;        // ширина панели свойств, px
 extern int  uiBottomH;       // высота нижней полосы, px
+extern int  uiTheme;         // 0 = Engineering Graphite (Dark), 1 = ParaView Classic (Light)
+extern int  uiLayoutPreset;  // 0 = ParaView Stacked (слева Pipeline+Properties), 1 = 3-Column CAE
+extern bool uiShowToolbar;   // главная панель инструментов (ParaView toolbar)
+extern int  uiCenterSplit;   // 0 = 3D-вид, 1 = 3D | Сходимость, 2 = 3D | SpreadSheet
+extern float uiPipelineFrac; // доля высоты Pipeline Browser в левой колонке (ParaView preset)
+extern float uiCenterSplitFrac; // доля ширины 3D-вида при Split View
 
 // v1.29.0 — тактовый генератор физики: частота тактов задаётся в Гц и не зависит
 // от частоты кадров (см. phys_clock.h — там же объяснение, зачем это нужно).
@@ -496,5 +502,6 @@ extern float lbmPressureMin;   // мин/макс давления (Па) в с�
 extern float lbmPressureMax;
 extern float lbmResidualRho;   // сходимость LBM: RMS изменения плотности за шаг
 extern float lbmResidualU;     // сходимость LBM: max изменения скорости за шаг
+extern int   settingsSchemaVersion; // версия схемы aeros_settings.ini для миграции устаревших настроек
 
 #endif // GLOBALS_H

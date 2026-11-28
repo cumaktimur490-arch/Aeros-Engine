@@ -37,6 +37,9 @@
 // и редактор исследований (cae_ui.h). Модули разделены намеренно: оболочка окна,
 // модель исследования, сетка, решатели и просмотр результатов — разные файлы.
 #include "cae_ui.h"
+#include "aero_ui_theme.h"
+#include "aero_ui_widgets.h"
+#include "aero_workbench.h"
 #include "start_screen.h"   // v1.34.0 — главное меню (стартовый экран)
 #include "recent_files.h"
 #include "drop_files.h"   // v1.35.0 — разбор перетащенного файла   // v1.34.0 — недавние модели
@@ -599,6 +602,12 @@ static bool uiContains(const char* hay, const char* needle) {
 }
 
 static void drawUiTree() {
+    UiLayoutState& stRef = uiLayoutState();
+    if (aeroui::sectionHeader(_TR("Pipeline Browser", "Конвейер данных"), stRef.theme, true)) {
+        aeroui::drawPipelineBrowser(stRef);
+    }
+    ImGui::Spacing();
+    if (aeroui::sectionHeader(_TR("Modules & Settings", "Модули и настройки"), stRef.theme, true)) {
     static char filter[64] = {0};
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##uiTreeFilter", _TR("Search nodes…", "Поиск по узлам…"),
@@ -660,12 +669,17 @@ static void drawUiTree() {
         ImGui::TextDisabled("%s", _TR("Layout and workspace are saved between runs.",
                                       "Компоновка и рабочее пространство сохраняются между запусками."));
         if (ImGui::Button(_TR("Reset layout", "Сбросить компоновку"))) {
+            const int keepTheme = stl.theme;
             stl = UiLayoutState();
+            stl.layoutPreset = 0;
+            stl.toolbar = true;
+            stl.theme = keepTheme;
             uiScale = 1.0f;
             debugLogAction("интерфейс", "компоновка сброшена к значениям по умолчанию");
         }
         ImGui::TreePop();
     }
+    } // end Modules & Settings section
 }
 
 // Строка состояния — как в решателях: итерация, остаток, бэкенд, сетка, силы, память.
@@ -841,26 +855,38 @@ if (aeroStartScreen) {
     return;
 }
 
+static int s_appliedTheme = -1;
+if (s_appliedTheme != uiSt.theme) {
+    aeroui::applyTheme(uiSt.theme);
+    s_appliedTheme = uiSt.theme;
+}
+
 const UiLayoutRects L = uiLayoutCompute(uiSt, W, H);
 const float uiFontScale = glm::clamp(uiSt.fontScale, 0.7f, 2.0f);
 caeSyncLegacyLayout(uiSt);                      // прежние ui* флаги — зеркала
 
-// ---------- 0) ГЛАВНОЕ МЕНЮ — верхний край ----------
+// ---------- 0) ГЛАВНОЕ МЕНЮ И ПАНЕЛЬ ИНСТРУМЕНТОВ — верхний край ----------
 if (L.menuVisible && L.menu.valid()) {
     if (uiDockBeginMenuBar(L.menu, uiFontScale)) {
         caeDrawMainMenu(uiSt);
         uiDockEndMenuBar();
     }
 }
+if (L.toolbarVisible && L.toolbar.valid()) {
+    if (uiDockBeginToolbar(L.toolbar, uiFontScale, uiSt.theme)) {
+        aeroui::drawParaViewToolbar(uiSt);
+        uiDockEndToolbar();
+    }
+}
 
-// ---------- 1) ДЕРЕВО ПРОЕКТА — левый край ----------
-// Содержимое зависит от рабочего пространства: «Модель» — прежний навигатор
-// расчёта (все его узлы сохранены), «Исследование» — дерево исследования,
-// «Результаты» — поля и инструменты просмотра.
+// ---------- 1) ДЕРЕВО ПРОЕКТА / PIPELINE BROWSER — левый край ----------
 if (L.tree.valid()) {
     char treeTitle[192];
-    std::snprintf(treeTitle, sizeof(treeTitle), "%s — %s",
-                  _TR("Project", "Проект"), uiWorkspaceName(uiSt.workspace));
+    if (uiSt.layoutPreset == 0 && uiSt.workspace == 0)
+        std::snprintf(treeTitle, sizeof(treeTitle), "%s", _TR("Pipeline Browser", "Конвейер данных"));
+    else
+        std::snprintf(treeTitle, sizeof(treeTitle), "%s — %s",
+                      _TR("Project", "Проект"), uiWorkspaceName(uiSt.workspace));
     const bool treeOpen = uiDockBeginPanel(treeTitle, L.tree, uiFontScale);
     if (treeOpen) {
         if (uiDockWorkspaceTabs(uiSt))
@@ -875,7 +901,7 @@ if (L.tree.valid()) {
     uiDockEndPanel();
 }
 
-// ---------- 2) СВОЙСТВА ВЫБРАННОГО ОБЪЕКТА — правый край ----------
+// ---------- 2) СВОЙСТВА ВЫБРАННОГО ОБЪЕКТА (Properties) ----------
 if (L.props.valid()) {
     char propsTitle[192];
     std::snprintf(propsTitle, sizeof(propsTitle), "%s — %s",
@@ -884,6 +910,9 @@ if (L.props.valid()) {
                   : (uiSt.workspace == 2) ? caeResultSelName(caeView().resultSel)
                   : uiLeafName(uiSelectedLeaf));
     const bool propsOpen = uiDockBeginPanel(propsTitle, L.props, uiFontScale);
+    if (propsOpen) {
+        aeroui::drawPropertiesActionBar(uiSt.workspace, uiSt.theme);
+    }
     if (propsOpen && uiSt.workspace == 1) {
         caeDrawStudyProps();
     } else if (propsOpen && uiSt.workspace == 2) {
@@ -3144,6 +3173,17 @@ if (L.status.valid()) {
     }
 }
 
+// ---------- 4.5) ВТОРИЧНЫЙ ВИД В ЦЕНТРЕ (Split View: Сходимость / SpreadSheet) ----------
+if (L.secondaryVisible && L.viewportSecondary.valid()) {
+    const char* secTitle = (uiSt.centerSplit == 2)
+                           ? _TR("SpreadSheet View", "Таблица SpreadSheet")
+                           : _TR("Convergence Monitor", "Графики сходимости");
+    if (uiDockBeginSecondaryView(secTitle, L.viewportSecondary, uiFontScale)) {
+        aeroui::drawSecondaryCenterView(uiSt);
+    }
+    uiDockEndSecondaryView();
+}
+
 // ---------- 5) РАЗДЕЛИТЕЛИ ПАНЕЛЕЙ — тянутся мышью, размеры сохраняются ----------
 uiDockDrawSplitters(uiSt, L);
 
@@ -3196,49 +3236,8 @@ if (g_voxelDialogPending) {
     }
 }
 
-// Легенда скорости в области 3D-вида (на фоне ImGui, поверх 3D-сцены и не перекрывая панели)
-if (showColorLegend && !g_vertices.empty() && L.viewport.valid() &&
-    (showSlicePlane || showStreamlines || showPressure)) {
-    if (L.viewport.w > 260.0f && L.viewport.h > 260.0f) {
-        ImDrawList* dl = ImGui::GetBackgroundDrawList();
-        const float barW = 18.0f, barH = 160.0f;
-        const float x0 = L.viewport.x + L.viewport.w - 86.0f;
-        const float y0 = L.viewport.y + L.viewport.h - barH - 24.0f;
-        dl->AddRectFilled(ImVec2(x0 - 10.0f, y0 - 26.0f), ImVec2(x0 + barW + 64.0f, y0 + barH + 12.0f), IM_COL32(16, 18, 24, 195), 6.0f);
-        dl->AddText(ImVec2(x0 - 4.0f, y0 - 20.0f), IM_COL32(230, 235, 245, 255), _TR("|V| (m/s)", "|V| (м/с)"));
-        const int segs = 32;
-        for (int i = 0; i < segs; ++i) {
-            float t = 1.0f - (float)i / (float)(segs - 1);
-            float r = 0.0f, g = 0.0f, b = 0.0f;
-            if (aeroColorMap == 1) {
-                r = std::clamp(0.267f + t * (0.993f - 0.267f) * t, 0.0f, 1.0f);
-                g = std::clamp(0.005f + 0.90f * std::sin(t * 1.57f), 0.0f, 1.0f);
-                b = std::clamp(0.329f + 0.50f * std::sin(t * 3.14159f) - 0.20f * t, 0.0f, 1.0f);
-            } else if (aeroColorMap == 3) {
-                r = std::clamp(0.23f + 0.72f * t, 0.0f, 1.0f);
-                g = std::clamp(0.30f + 0.55f * (1.0f - std::fabs(2.0f * t - 1.0f)), 0.0f, 1.0f);
-                b = std::clamp(0.75f - 0.55f * t, 0.0f, 1.0f);
-            } else {
-                r = std::clamp(1.5f - std::fabs(4.0f * t - 3.0f), 0.0f, 1.0f);
-                g = std::clamp(1.5f - std::fabs(4.0f * t - 2.0f), 0.0f, 1.0f);
-                b = std::clamp(1.5f - std::fabs(4.0f * t - 1.0f), 0.0f, 1.0f);
-            }
-            ImU32 col = IM_COL32((int)(r * 255.0f), (int)(g * 255.0f), (int)(b * 255.0f), 255);
-            float sy0 = y0 + (barH * i) / segs;
-            float sy1 = y0 + (barH * (i + 1)) / segs + 0.5f;
-            dl->AddRectFilled(ImVec2(x0, sy0), ImVec2(x0 + barW, sy1), col);
-        }
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + barW, y0 + barH), IM_COL32(180, 190, 210, 180));
-        const float vMax = std::max(0.01f, lbmParams.enabled ? (float)lbmMaxVelocityWorld : flowSpeed * 1.5f);
-        for (int k = 0; k <= 4; ++k) {
-            float frac = 1.0f - 0.25f * k;
-            float ty = y0 + (barH * k) / 4.0f - 6.0f;
-            char lbl[32];
-            std::snprintf(lbl, sizeof(lbl), "%.2f", vMax * frac);
-            dl->AddText(ImVec2(x0 + barW + 6.0f, ty), IM_COL32(220, 225, 235, 240), lbl);
-        }
-    }
-}
+// Оверлеи 3D-вьюпорта (XYZ-ориентатор + инженерный Colorbar в стиле ParaView)
+aeroui::drawViewportOverlays(L.viewport, uiSt.theme);
 
     // Экранный оверлей журнала (включается галочкой или F9) — виден, даже когда
     // панель свёрнута: удобно снимать видео проблемы.

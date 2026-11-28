@@ -84,19 +84,26 @@ struct UiRect {
 struct UiLayoutState {
     int  workspace     = 0;      // UiWorkspace
     int  bottomTab     = 0;      // UiBottomTab
+    int  layoutPreset  = 1;      // 0 = ParaView Stacked (Pipeline+Properties слева), 1 = 3-Column CAE
+    int  theme         = 0;      // 0 = Graphite Dark, 1 = ParaView Light
+    int  centerSplit   = 0;      // 0 = 3D, 1 = 3D | Convergence, 2 = 3D | SpreadSheet
     bool menuBar       = true;   // главное меню сверху
-    bool treePanel     = true;   // дерево проекта слева
-    bool propsPanel    = true;   // панель свойств справа
+    bool toolbar       = false;  // главная панель инструментов (ParaView toolbar)
+    bool treePanel     = true;   // дерево проекта / Pipeline Browser
+    bool propsPanel    = true;   // панель свойств
     bool bottomPanel   = true;   // нижние вкладки
     bool maximized     = false;  // 3D-вид временно на всё окно (Esc/F12 — обратно)
     bool panelsVisible = true;   // мастер-переключатель (F12): скрывает доки, меню и статус остаются
 
     float menuH    = 24.0f;
+    float toolbarH = 32.0f;
     float statusH  = 22.0f;      // строка состояния — постоянная, не отключается
     float splitter = 6.0f;       // толщина «ручки» разделителя
     float treeW    = 264.0f;
     float propsW   = 470.0f;
     float bottomH  = 200.0f;
+    float pipelineFrac    = 0.40f; // доля Pipeline Browser в левой колонке (режим ParaView)
+    float centerSplitFrac = 0.64f; // доля 3D-вида при Split View
     float fontScale = 1.0f;
 
     // Ограничения — чтобы панель нельзя было утянуть в ноль или на весь экран.
@@ -112,12 +119,18 @@ struct UiLayoutState {
         if (!(std::isfinite(H)) || H < 240.0f) H = 600.0f;
         if (workspace < 0 || workspace >= UI_WORKSPACE_COUNT) workspace = 0;
         if (bottomTab < 0 || bottomTab >= UI_BOTTOM_TAB_COUNT) bottomTab = 0;
+        if (layoutPreset < 0 || layoutPreset > 1) layoutPreset = 0;
+        if (theme < 0 || theme > 1) theme = 0;
+        if (centerSplit < 0 || centerSplit > 2) centerSplit = 0;
         treeW   = std::min(std::max(treeW,   minTreeW()),   maxTreeW());
         propsW  = std::min(std::max(propsW,  minPropsW()),  maxPropsW());
         bottomH = std::min(std::max(bottomH, minBottomH()), maxBottomH());
         menuH   = std::min(std::max(menuH,   18.0f), 48.0f);
+        toolbarH= std::min(std::max(toolbarH,24.0f), 48.0f);
         statusH = std::min(std::max(statusH, 18.0f), 48.0f);
         splitter= std::min(std::max(splitter,4.0f), 16.0f);
+        pipelineFrac    = std::min(std::max(pipelineFrac,    0.18f), 0.80f);
+        centerSplitFrac = std::min(std::max(centerSplitFrac, 0.30f), 0.85f);
         fontScale = std::min(std::max(fontScale, 0.7f), 2.0f);
         // нижняя панель не может занимать больше половины рабочей высоты
         const float avail = H - menuH - statusH;
@@ -127,7 +140,9 @@ struct UiLayoutState {
         // Но минимумы панелей — жёсткие: если окно настолько узкое, что 60% не
         // хватает даже на минимальные панели, приоритет у панелей (иначе в них
         // нельзя ни прочитать значение, ни попасть мышью).
-        if (treeW + propsW > W * 0.60f) {
+        if (layoutPreset == 0) {
+            if (treeW > W * 0.45f) treeW = std::max(W * 0.45f, minTreeW());
+        } else if (treeW + propsW > W * 0.60f) {
             const float k = (W * 0.60f) / (treeW + propsW);
             treeW  = std::max(treeW  * k, minTreeW());
             propsW = std::max(propsW * k, minPropsW());
@@ -142,18 +157,22 @@ struct UiLayoutState {
 inline UiLayoutState& uiLayoutState() { static UiLayoutState s; return s; }
 
 struct UiLayoutRects {
-    UiRect menu;        // главное меню
-    UiRect tree;        // дерево проекта
-    UiRect props;       // свойства
-    UiRect bottom;      // нижние вкладки
-    UiRect viewport;    // 3D-вид
-    UiRect status;      // строка состояния (всегда есть)
+    UiRect menu;               // главное меню
+    UiRect toolbar;            // главная панель инструментов (ParaView toolbar)
+    UiRect tree;               // дерево проекта / Pipeline Browser
+    UiRect props;              // свойства
+    UiRect bottom;             // нижние вкладки
+    UiRect viewport;           // 3D-вид
+    UiRect viewportSecondary;  // правый вид при Split View (графики / SpreadSheet)
+    UiRect status;             // строка состояния (всегда есть)
     // зоны перетаскивания разделителей
     UiRect spTree;      // вертикальная, между деревом и видом
     UiRect spProps;     // вертикальная, между видом и свойствами
     UiRect spBottom;    // горизонтальная, между видом и нижними вкладками
+    UiRect spPipeline;  // горизонтальная, между Pipeline Browser и Properties (режим ParaView)
+    UiRect spCenter;    // вертикальная, между 3D и Split View
     bool treeVisible = false, propsVisible = false, bottomVisible = false;
-    bool maximized = false, menuVisible = false;
+    bool maximized = false, menuVisible = false, toolbarVisible = false, secondaryVisible = false;
 };
 
 // Главный расчёт компоновки. Детерминированная функция состояния и размера окна:
@@ -181,6 +200,16 @@ inline UiLayoutRects uiLayoutCompute(const UiLayoutState& s, float W, float H) {
         L.menu = UiRect{ 0, 0, 0, 0 };
     }
 
+    // --- тулбар (ParaView): сразу под меню ---
+    L.toolbarVisible = st.menuBar && st.toolbar && !st.maximized;
+    if (L.toolbarVisible && (L.status.y - y0) > st.toolbarH + 60.0f) {
+        L.toolbar = UiRect{ 0.0f, y0, W, st.toolbarH };
+        y0 += st.toolbarH;
+    } else {
+        L.toolbarVisible = false;
+        L.toolbar = UiRect{ 0, 0, 0, 0 };
+    }
+
     const float y1 = L.status.y;          // низ рабочей области
     float availH = y1 - y0;
     if (availH < 1.0f) availH = 1.0f;
@@ -201,48 +230,87 @@ inline UiLayoutRects uiLayoutCompute(const UiLayoutState& s, float W, float H) {
     float panelsH = panelsBot - panelsTop;
     if (panelsH < 1.0f) panelsH = 1.0f;
 
-    // --- боковые панели ---
-    float treeW  = (st.treePanel  && showDocks) ? st.treeW  : 0.0f;
-    float propsW = (st.propsPanel && showDocks) ? st.propsW : 0.0f;
-    // 1) на нормальном окне панели вместе не шире 60% — иначе вид превращается в щель
-    if (treeW + propsW > W * 0.60f) {
-        const float k = (W * 0.60f) / (treeW + propsW);
-        treeW  = std::max(treeW  * k, UiLayoutState::minTreeW());
-        propsW = std::max(propsW * k, UiLayoutState::minPropsW());
-    }
-    // 2) экстремально узкое окно: здесь уже минимумы панелей не выдерживаются,
-    //    панели ужимаются ради вида; если места не остаётся вовсе — скрываются
-    {
-        const float vpMin = std::min(120.0f, W * 0.25f);
-        const float sum = treeW + propsW;
-        if (sum > 0.0f && sum + vpMin > W) {
-            const float room = std::max(W - vpMin, 0.0f);
-            if (room < 80.0f) { treeW = 0.0f; propsW = 0.0f; }
-            else { const float k = room / sum; treeW *= k; propsW *= k; }
-        }
-    }
-    L.treeVisible  = treeW  > 20.0f;
-    L.propsVisible = propsW > 20.0f;
-    if (!L.treeVisible)  treeW  = 0.0f;
-    if (!L.propsVisible) propsW = 0.0f;
-    if (treeW > 0.0f) L.tree = UiRect{ 0.0f, panelsTop, treeW, panelsH };
-    if (propsW > 0.0f) L.props = UiRect{ W - propsW, panelsTop, propsW, panelsH };
+    float leftOffset = 0.0f;
+    float rightOffset = 0.0f;
 
-    // --- 3D-вид: всё, что осталось в центре ---
-    const float vx = (treeW > 0.0f) ? treeW : 0.0f;
-    const float vw = std::max(W - treeW - propsW, 1.0f);
+    if (st.layoutPreset == 0) {
+        // --- Режим ParaView Stacked: слева единая колонка (Pipeline сверху + Properties снизу) ---
+        const bool wantLeft = (st.treePanel || st.propsPanel) && showDocks;
+        float leftW = wantLeft ? std::max(st.treeW, 240.0f) : 0.0f;
+        if (leftW > W * 0.45f) leftW = std::max(W * 0.45f, UiLayoutState::minTreeW());
+        const float vpMin = std::min(140.0f, W * 0.25f);
+        if (leftW > 0.0f && leftW + vpMin > W) {
+            const float room = std::max(W - vpMin, 0.0f);
+            leftW = (room < 80.0f) ? 0.0f : room;
+        }
+        if (leftW > 20.0f) {
+            leftOffset = leftW;
+            const bool wantTree  = st.treePanel;
+            const bool wantProps = st.propsPanel;
+            if (wantTree && wantProps && panelsH >= 120.0f) {
+                const float pipeH = std::max(56.0f, std::min(panelsH - 64.0f, panelsH * st.pipelineFrac));
+                L.tree  = UiRect{ 0.0f, panelsTop, leftW, pipeH };
+                L.props = UiRect{ 0.0f, panelsTop + pipeH, leftW, panelsH - pipeH };
+                L.treeVisible = true;
+                L.propsVisible = true;
+                L.spPipeline = UiRect{ 0.0f, L.props.y - st.splitter * 0.5f, leftW, st.splitter };
+            } else if (wantTree) {
+                L.tree = UiRect{ 0.0f, panelsTop, leftW, panelsH };
+                L.treeVisible = true;
+            } else if (wantProps) {
+                L.props = UiRect{ 0.0f, panelsTop, leftW, panelsH };
+                L.propsVisible = true;
+            }
+            if ((L.treeVisible || L.propsVisible) && !st.maximized)
+                L.spTree = UiRect{ leftW - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
+        }
+    } else {
+        // --- Классический 3-колоночный режим (дерево слева, свойства справа) ---
+        float treeW  = (st.treePanel  && showDocks) ? st.treeW  : 0.0f;
+        float propsW = (st.propsPanel && showDocks) ? st.propsW : 0.0f;
+        if (treeW + propsW > W * 0.60f) {
+            const float k = (W * 0.60f) / (treeW + propsW);
+            treeW  = std::max(treeW  * k, UiLayoutState::minTreeW());
+            propsW = std::max(propsW * k, UiLayoutState::minPropsW());
+        }
+        {
+            const float vpMin = std::min(120.0f, W * 0.25f);
+            const float sum = treeW + propsW;
+            if (sum > 0.0f && sum + vpMin > W) {
+                const float room = std::max(W - vpMin, 0.0f);
+                if (room < 80.0f) { treeW = 0.0f; propsW = 0.0f; }
+                else { const float k = room / sum; treeW *= k; propsW *= k; }
+            }
+        }
+        L.treeVisible  = treeW  > 20.0f;
+        L.propsVisible = propsW > 20.0f;
+        if (!L.treeVisible)  treeW  = 0.0f;
+        if (!L.propsVisible) propsW = 0.0f;
+        if (treeW > 0.0f) L.tree = UiRect{ 0.0f, panelsTop, treeW, panelsH };
+        if (propsW > 0.0f) L.props = UiRect{ W - propsW, panelsTop, propsW, panelsH };
+        leftOffset  = treeW;
+        rightOffset = propsW;
+        if (L.treeVisible && !st.maximized)
+            L.spTree = UiRect{ L.tree.right() - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
+        if (L.propsVisible && !st.maximized)
+            L.spProps = UiRect{ L.props.x - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
+    }
+
+    // --- 3D-вид (и опциональный Split View справа от 3D) ---
+    const float vx = leftOffset;
+    const float vw = std::max(W - leftOffset - rightOffset, 1.0f);
     if (st.maximized) {
         L.viewport = UiRect{ 0.0f, y0, W, y1 - y0 };
+    } else if (st.centerSplit > 0 && showDocks && vw > 440.0f) {
+        const float w3d = std::max(220.0f, std::min(vw - 200.0f, vw * st.centerSplitFrac));
+        L.viewport = UiRect{ vx, panelsTop, w3d, panelsH };
+        L.viewportSecondary = UiRect{ vx + w3d, panelsTop, vw - w3d, panelsH };
+        L.secondaryVisible = true;
+        L.spCenter = UiRect{ L.viewportSecondary.x - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
     } else {
         L.viewport = UiRect{ vx, panelsTop, vw, panelsH };
     }
 
-    // --- разделители: тонкие полосы на границах панелей, только там, где есть
-    //     соседняя видимая панель (иначе тянуть нечего) ---
-    if (L.treeVisible && !st.maximized)
-        L.spTree = UiRect{ L.tree.right() - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
-    if (L.propsVisible && !st.maximized)
-        L.spProps = UiRect{ L.props.x - st.splitter * 0.5f, panelsTop, st.splitter, panelsH };
     if (L.bottomVisible && !st.maximized)
         L.spBottom = UiRect{ 0.0f, L.bottom.y - st.splitter * 0.5f, W, st.splitter };
 
@@ -279,7 +347,13 @@ inline void uiLayoutWrite(std::ostream& f, const UiLayoutState& s) {
     std::snprintf(b, sizeof(b), "layoutTreeW=%.1f\n", s.treeW);              f << b;
     std::snprintf(b, sizeof(b), "layoutPropsW=%.1f\n", s.propsW);            f << b;
     std::snprintf(b, sizeof(b), "layoutBottomH=%.1f\n", s.bottomH);          f << b;
-    std::snprintf(b, sizeof(b), "layoutFontScale=%.2f\n", s.fontScale);      f << b;
+    std::snprintf(b, sizeof(b), "layoutFontScale=%.2f\n", s.fontScale);          f << b;
+    std::snprintf(b, sizeof(b), "layoutPreset=%d\n", s.layoutPreset);            f << b;
+    std::snprintf(b, sizeof(b), "layoutTheme=%d\n", s.theme);                    f << b;
+    std::snprintf(b, sizeof(b), "layoutToolbar=%d\n", b1(s.toolbar));            f << b;
+    std::snprintf(b, sizeof(b), "layoutCenterSplit=%d\n", s.centerSplit);        f << b;
+    std::snprintf(b, sizeof(b), "layoutPipelineFrac=%.3f\n", s.pipelineFrac);    f << b;
+    std::snprintf(b, sizeof(b), "layoutCenterFrac=%.3f\n", s.centerSplitFrac);   f << b;
     // намеренно НЕ сохраняем maximized: полноэкранный вид — временный режим
 }
 
@@ -295,26 +369,38 @@ inline bool uiLayoutApplyValue(UiLayoutState& s, const std::string& key, const s
         try { v = std::stoi(val); } catch (...) { return 0; }
         return v;
     };
-    if      (key == "layoutWorkspace") s.workspace   = toI();
-    else if (key == "layoutBottomTab") s.bottomTab   = toI();
-    else if (key == "layoutMenuBar")   s.menuBar     = toI() != 0;
-    else if (key == "layoutTree")      s.treePanel   = toI() != 0;
-    else if (key == "layoutProps")     s.propsPanel  = toI() != 0;
-    else if (key == "layoutBottom")    s.bottomPanel = toI() != 0;
-    else if (key == "layoutPanels")    s.panelsVisible = toI() != 0;
-    else if (key == "layoutTreeW")     s.treeW   = toF();
-    else if (key == "layoutPropsW")    s.propsW  = toF();
-    else if (key == "layoutBottomH")   s.bottomH = toF();
-    else if (key == "layoutFontScale") s.fontScale = toF();
+    if      (key == "layoutWorkspace")   s.workspace       = toI();
+    else if (key == "layoutBottomTab")   s.bottomTab       = toI();
+    else if (key == "layoutMenuBar")     s.menuBar         = toI() != 0;
+    else if (key == "layoutTree")        s.treePanel       = toI() != 0;
+    else if (key == "layoutProps")       s.propsPanel      = toI() != 0;
+    else if (key == "layoutBottom")      s.bottomPanel     = toI() != 0;
+    else if (key == "layoutPanels")      s.panelsVisible   = toI() != 0;
+    else if (key == "layoutTreeW")       s.treeW           = toF();
+    else if (key == "layoutPropsW")      s.propsW          = toF();
+    else if (key == "layoutBottomH")     s.bottomH         = toF();
+    else if (key == "layoutFontScale")   s.fontScale       = toF();
+    else if (key == "layoutPreset")      s.layoutPreset    = toI();
+    else if (key == "layoutTheme")       s.theme           = toI();
+    else if (key == "layoutToolbar")     s.toolbar         = toI() != 0;
+    else if (key == "layoutCenterSplit") s.centerSplit     = toI();
+    else if (key == "layoutPipelineFrac")s.pipelineFrac    = toF();
+    else if (key == "layoutCenterFrac")  s.centerSplitFrac = toF();
     // --- устаревшие ключи v1.28.0 (сохраняем преемственность настроек) ---
-    else if (key == "uiDocked")        s.panelsVisible = toI() != 0;
-    else if (key == "uiShowTree")      s.treePanel     = toI() != 0;
-    else if (key == "uiShowProps")     s.propsPanel    = toI() != 0;
-    else if (key == "uiShowConsole")   s.bottomPanel   = toI() != 0;
-    else if (key == "uiTreeW")         s.treeW   = (float)toI();
-    else if (key == "uiPropsW")        s.propsW  = (float)toI();
-    else if (key == "uiBottomH")       s.bottomH = (float)toI();
-    else if (key == "uiScale")         s.fontScale = toF();
+    else if (key == "uiDocked")          s.panelsVisible   = toI() != 0;
+    else if (key == "uiShowTree")        s.treePanel       = toI() != 0;
+    else if (key == "uiShowProps")       s.propsPanel      = toI() != 0;
+    else if (key == "uiShowConsole")     s.bottomPanel     = toI() != 0;
+    else if (key == "uiTreeW")           s.treeW           = (float)toI();
+    else if (key == "uiPropsW")          s.propsW          = (float)toI();
+    else if (key == "uiBottomH")         s.bottomH         = (float)toI();
+    else if (key == "uiScale")           s.fontScale       = toF();
+    else if (key == "uiTheme")           s.theme           = toI();
+    else if (key == "uiLayoutPreset")    s.layoutPreset    = toI();
+    else if (key == "uiShowToolbar")     s.toolbar         = toI() != 0;
+    else if (key == "uiCenterSplit")     s.centerSplit     = toI();
+    else if (key == "uiPipelineFrac")    s.pipelineFrac    = toF();
+    else if (key == "uiCenterSplitFrac") s.centerSplitFrac = toF();
     else return false;
     s.clampToScreen(1920.0f, 1080.0f);   // защита от мусора в файле
     return true;
