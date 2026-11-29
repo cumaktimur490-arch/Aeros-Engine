@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"      // GImGui, ImGuiWindow::Collapsed — для проверки ветки Begin()==false
 #include "cae_ui.h"
+#include "flow_field.h"
 #include "aero_ui_widgets.h"
 
 #include <cstdio>
@@ -1316,6 +1317,75 @@ int main(int argc, char** argv) {
         uiLayoutApplyValue(legacy, "uiCenterSplit", "1");
         check(legacy.theme == 1 && legacy.layoutPreset == 0 && legacy.toolbar && legacy.centerSplit == 1,
               "ключи настроек uiTheme/uiLayoutPreset/uiShowToolbar/uiCenterSplit применяются к UiLayoutState");
+
+        // Проверка отсутствия перекрытия menuBar -> toolbar и statusBar по реальной высоте ImGui-окна
+        {
+            ImGui::NewFrame();
+            const UiLayoutRects Rm = uiLayoutCompute(pv, 1600.0f, 900.0f);
+            float menuActualH = 0.0f, tbActualH = 0.0f, stActualH = 0.0f;
+            if (uiDockBeginMenuBar(Rm.menu, 1.0f)) {
+                if (ImGui::BeginMenuBar()) {
+                    if (ImGui::BeginMenu("File")) ImGui::EndMenu();
+                    ImGui::EndMenuBar();
+                }
+                menuActualH = ImGui::GetWindowHeight();
+            }
+            uiDockEndMenuBar();
+            if (uiDockBeginToolbar(Rm.toolbar, 1.0f, 0)) {
+                (void)aeroui::toolbarButton("tb_chk", aeroui::IconKind::Play, "Run", false, 0);
+                tbActualH = ImGui::GetWindowHeight();
+            }
+            uiDockEndToolbar();
+            if (uiDockBeginStatusBar(Rm.status, 1.0f)) {
+                ImGui::TextUnformatted("Ready");
+                stActualH = ImGui::GetWindowHeight();
+            }
+            uiDockEndStatusBar();
+            ImGui::Render();
+            char hmsg[192];
+            std::snprintf(hmsg, sizeof(hmsg),
+                          "menu/toolbar/status не перекрывают друг друга (menu=%.1f/%.1f tb=%.1f/%.1f st=%.1f/%.1f)",
+                          menuActualH, Rm.menu.h, tbActualH, Rm.toolbar.h, stActualH, Rm.status.h);
+            check(std::fabs(menuActualH - Rm.menu.h) < 1.0f &&
+                  std::fabs(tbActualH - Rm.toolbar.h) < 1.0f &&
+                  std::fabs(stActualH - Rm.status.h) < 1.0f,
+                  hmsg);
+            check(Rm.tree.w >= 340.0f, "в ParaView Stacked левый док >= 340px (без обрезания кнопок)");
+        }
+
+        // Проверка редактируемого CFD-среза (размер, удлинение следа, диапазон скорости)
+        {
+            minBB = glm::vec3(-1.0f); maxBB = glm::vec3(1.0f);
+            center = glm::vec3(0.0f); maxDim = 2.0f; flowSpeed = 30.0f;
+            aeroSliceAutoRange = true;
+            float sMin = 0.0f, sMax = 0.0f;
+            aeroEffectiveSpeedRange(sMin, sMax);
+            check(sMin == 0.0f && sMax >= 49.0f, "aeroEffectiveSpeedRange синхронизирован со скоростью потока");
+
+            aeroSliceAutoRange = false;
+            aeroSliceVMin = 5.0f; aeroSliceVMax = 40.0f;
+            aeroEffectiveSpeedRange(sMin, sMax);
+            check(std::fabs(sMin - 5.0f) < 1e-4f && std::fabs(sMax - 40.0f) < 1e-4f,
+                  "ручной диапазон [aeroSliceVMin, aeroSliceVMax] применяется к aeroEffectiveSpeedRange");
+            aeroSliceAutoRange = true;
+
+            glm::vec3 org1(0.0f), org2(0.0f);
+            int uA = 0, vA = 2;
+            float u1a, u1b, v1a, v1b, u2a, u2b, v2a, v2b;
+            aeroSliceSizeScale = 1.0f; aeroSliceExtendBehind = 0.0f;
+            computeSliceBounds(1, 0.5f, org1, uA, vA, u1a, u1b, v1a, v1b);
+            aeroSliceSizeScale = 3.0f; aeroSliceExtendBehind = 2.0f;
+            computeSliceBounds(1, 0.5f, org2, uA, vA, u2a, u2b, v2a, v2b);
+            check((u2b - u2a) > (u1b - u1a) * 2.5f && (v2b - v2a) > (v1b - v1a) * 2.5f,
+                  "aeroSliceSizeScale и aeroSliceExtendBehind масштабируют область CFD-среза");
+
+            std::vector<float> pos, nrm, col;
+            aeroSliceResolution = 32;
+            buildCFDSliceMesh(1, 0.5f, 0, pos, nrm, col);
+            check(pos.size() == (size_t)32 * 32 * 6 * 3,
+                  "buildCFDSliceMesh с res=0 использует aeroSliceResolution");
+            aeroSliceSizeScale = 1.5f; aeroSliceExtendBehind = 0.5f; aeroSliceResolution = 96;
+        }
 
         // Восстановим тему 0 по умолчанию
         aeroui::applyTheme(0);

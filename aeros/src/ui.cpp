@@ -565,6 +565,7 @@ static const UiLeaf kUiLeaves[] = {
     { 3, 13, "Давление и силы",             "Pressure & forces" },
     { 3, 17, "Вычисления и экспорт",        "Compute & export" },
     { 3, 12, "Линии тока",                  "Streamlines" },
+    { 3, 25, "Срез поля (|V|/p)",           "Field Slice (|V|/p)" },
     { 3,  6, "Эффекты и визуализация",      "Effects & visualization" },
     { 4, 19, "Самописец физики",            "Physics recorder" },
     { 4, 23, "Предсимуляция и поведение",   "Pre-Simulation & Behavior" },
@@ -1442,7 +1443,10 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         ImGui::Checkbox(_TR("Enable Aero Slice", "Включить аэро-срез"), &aeroShowSlice);
         const char* axisNames[] = {"X","Y","Z"};
         ImGui::Combo(_TR("Slice Axis", "Ось среза"), &aeroSliceAxis, axisNames, 3);
-        ImGui::SliderFloat(_TR("Slice Pos", "Позиция среза"), &aeroSlicePos, 0.0f, 1.0f);
+        ImGui::SliderFloat(_TR("Slice Pos", "Позиция среза"), &aeroSlicePos, -0.5f, 1.5f, "%.2f");
+        ImGui::SliderFloat(_TR("Field Size Scale", "Размер области среза"), &aeroSliceSizeScale, 0.5f, 6.0f, "%.2fx");
+        ImGui::SliderFloat(_TR("Wake Extension", "Удлинение следа"), &aeroSliceExtendBehind, 0.0f, 5.0f, "%.2f L");
+        ImGui::SliderFloat(_TR("Slice Alpha", "Прозрачность среза"), &aeroSliceAlpha, 0.1f, 1.0f, "%.2f");
     }
     if (lbmParams.enabled) {
         ImGui::BeginDisabled(true);
@@ -2053,16 +2057,116 @@ if (uiSelectedLeaf == 22 && ImGui::CollapsingHeader(_TR("Settings & profiles v1.
 
 if (uiSelectedLeaf == 12 && ImGui::CollapsingHeader(_TR("Streamlines v1.19.0", "Линии тока v1.19.0"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Checkbox(_TR("Show Streamlines", "Показывать линии тока"), &showStreamlines);
-    ImGui::SliderInt(_TR("Count##sl", "Количество##sl"), &numStreamlines, 4, 200);
-    ImGui::SliderInt(_TR("Steps", "Шагов"), &streamlineSteps, 20, 1000);
+    ImGui::SliderInt(_TR("Count##sl", "Количество##sl"), &numStreamlines, 4, 500);
+    ImGui::SliderInt(_TR("Steps", "Шагов"), &streamlineSteps, 20, 1500);
     ImGui::SliderFloat(_TR("Step Size", "Шаг"), &streamlineStepSize, 0.01f, 0.5f);
     ImGui::SliderFloat(_TR("Line Width", "Толщина линии"), &streamlineWidth, 1.0f, 5.0f);
     ImGui::SliderFloat(_TR("Alpha", "Прозрачность"), &streamlineAlpha, 0.1f, 1.0f);
+    ImGui::Checkbox(_TR("Color by Velocity", "Окраска по скорости"), &aeroColorStreamlinesByVelocity);
     ImGui::Checkbox(_TR("Surface Seeding (NEW)", "Старт с поверхности (НОВОЕ)"), &aeroSurfaceStreamlines);
     if (ImGui::Button(_TR("Rebuild Streamlines", "Перестроить линии тока"))) computeStreamlines();
-    ImGui::SameLine(); if (ImGui::Button(_TR("Low (12)", "Мало (12)"))) { numStreamlines=12; computeStreamlines(); }
-    ImGui::SameLine(); if (ImGui::Button(_TR("Med (24)", "Средне (24)"))) { numStreamlines=24; computeStreamlines(); }
-    ImGui::SameLine(); if (ImGui::Button(_TR("High (64)", "Много (64)"))) { numStreamlines=64; computeStreamlines(); }
+    ImGui::SameLine(); if (ImGui::Button("16")) { numStreamlines=16; computeStreamlines(); }
+    ImGui::SameLine(); if (ImGui::Button("48")) { numStreamlines=48; computeStreamlines(); }
+    ImGui::SameLine(); if (ImGui::Button("120")) { numStreamlines=120; computeStreamlines(); }
+    ImGui::SameLine(); if (ImGui::Button("250")) { numStreamlines=250; computeStreamlines(); }
+}
+
+if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / Vorticity)", "Срез поля (|V| / p / завихренность)"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::Checkbox(_TR("Show Field Slice", "Показывать срез поля"), &showSlicePlane)) {
+        aeroShowSlice = showSlicePlane;
+    }
+    ImGui::SameLine();
+    ImGui::Checkbox(_TR("Outline", "Рамка"), &aeroSliceShowOutline);
+
+    {
+        const char* visNames[] = {
+            _TR("Pressure (Cp)", "Давление (Cp)"),
+            _TR("Velocity |V|", "Скорость |V|"),
+            _TR("Vorticity |w|", "Завихренность |w|"),
+            _TR("Q-Criterion", "Q-критерий"),
+            _TR("Turbulent KE", "Турб. энергия TKE"),
+            _TR("Mach Number", "Число Маха"),
+            _TR("Helicity", "Спиральность"),
+            _TR("Total Pressure", "Полное давление")
+        };
+        int vm = (int)aeroVisMode;
+        if (vm < 0 || vm > 7) vm = 1;
+        if (ImGui::Combo(_TR("Scalar Field", "Поле"), &vm, visNames, 8)) {
+            aeroVisMode = (AeroVisMode)vm;
+            updateVertexColors();
+        }
+    }
+    {
+        const char* cmapNames[] = {
+            _TR("Rainbow / Jet", "Инженерная (Rainbow)"),
+            "Viridis",
+            "Turbo",
+            "Coolwarm"
+        };
+        if (ImGui::Combo(_TR("Color Map", "Палитра"), &aeroColorMap, cmapNames, 4)) {
+            updateVertexColors();
+            computeStreamlines();
+        }
+    }
+    ImGui::Separator();
+    {
+        const char* axisNames[] = {"X", "Y", "Z"};
+        ImGui::Combo(_TR("Slice Axis", "Ось среза"), &aeroSliceAxis, axisNames, 3);
+    }
+    ImGui::SliderFloat(_TR("Slice Position", "Позиция среза"), &aeroSlicePos, -0.5f, 1.5f, "%.2f");
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Field Extent & Wake", "Размер поля и след"));
+    ImGui::SliderFloat(_TR("Size Scale", "Масштаб размера"), &aeroSliceSizeScale, 0.5f, 6.0f, "%.2fx");
+    if (ImGui::SmallButton("1.0x")) aeroSliceSizeScale = 1.0f;
+    ImGui::SameLine(); if (ImGui::SmallButton("1.5x")) aeroSliceSizeScale = 1.5f;
+    ImGui::SameLine(); if (ImGui::SmallButton("2.5x")) aeroSliceSizeScale = 2.5f;
+    ImGui::SameLine(); if (ImGui::SmallButton("4.0x")) aeroSliceSizeScale = 4.0f;
+    ImGui::SameLine(); if (ImGui::SmallButton("6.0x")) aeroSliceSizeScale = 6.0f;
+
+    ImGui::SliderFloat(_TR("Wake Extension", "Удлинение следа"), &aeroSliceExtendBehind, 0.0f, 5.0f, "%.2f L");
+    ImGui::SliderFloat(_TR("Offset U", "Смещение U"), &aeroSliceOffsetU, -3.0f, 3.0f, "%.2f L");
+    ImGui::SliderFloat(_TR("Offset V", "Смещение V"), &aeroSliceOffsetV, -3.0f, 3.0f, "%.2f L");
+    ImGui::SliderInt(_TR("Grid Resolution", "Детализация сетки"), &aeroSliceResolution, 24, 160);
+    ImGui::SliderFloat(_TR("Slice Alpha", "Прозрачность"), &aeroSliceAlpha, 0.1f, 1.0f, "%.2f");
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Color Range (|V|)", "Диапазон шкалы (|V|)"));
+    ImGui::Checkbox(_TR("Auto Range", "Автодиапазон"), &aeroSliceAutoRange);
+    if (aeroSliceAutoRange) {
+        float effMin = 0.0f, effMax = 10.0f;
+        aeroEffectiveSpeedRange(effMin, effMax);
+        ImGui::TextDisabled("%.2f .. %.2f %s", effMin, effMax, _TR("m/s", "м/с"));
+    } else {
+        if (ImGui::SliderFloat(_TR("V min (m/s)", "V мин (м/с)"), &aeroSliceVMin, 0.0f, 200.0f, "%.2f")) {
+            if (aeroSliceVMin > aeroSliceVMax - 0.1f) aeroSliceVMax = aeroSliceVMin + 0.1f;
+        }
+        if (ImGui::SliderFloat(_TR("V max (m/s)", "V макс (м/с)"), &aeroSliceVMax, 0.1f, 500.0f, "%.2f")) {
+            if (aeroSliceVMax < aeroSliceVMin + 0.1f) aeroSliceVMin = aeroSliceVMax - 0.1f;
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("LBM Fluid Domain", "Расчётный домен LBM"));
+    ImGui::SliderFloat(_TR("Domain Padding", "Размер домена LBM"), &lbmParams.domainPadding, 0.05f, 3.0f, "%.2f");
+    if (ImGui::Button(_TR("Reinit LBM with New Domain", "Перезапустить LBM с новым доменом"))) {
+        if (lbmParams.enabled && !g_vertices.empty()) {
+            shutdownLBM();
+            initLBM();
+            computeStreamlines();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Reset Slice", "Сбросить срез"))) {
+        aeroSlicePos = 0.5f;
+        aeroSliceSizeScale = 1.5f;
+        aeroSliceExtendBehind = 0.5f;
+        aeroSliceOffsetU = 0.0f;
+        aeroSliceOffsetV = 0.0f;
+        aeroSliceResolution = 96;
+        aeroSliceAlpha = 0.78f;
+        aeroSliceAutoRange = true;
+    }
 }
 
 if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces v1.19.0 Realistic+", "Давление и Силы v1.19.0 Реалистично+"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2257,7 +2361,7 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
     // v1.34.0 — размер внешней области. Полный (1.0) — 2L/4L/2.5L; меньше —
     // быстрее, но с ростом перекрытия домена (показывается ниже).
     ImGui::SliderFloat(_TR("Domain size (2L/4L/2.5L)", "Размер домена (2L/4L/2.5L)"),
-                       &lbmParams.domainPadding, 0.1f, 1.0f, "%.2f");
+                       &lbmParams.domainPadding, 0.05f, 3.0f, "%.2f");
     if (ImGui::IsItemDeactivatedAfterEdit()) shutdownLBM();
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         if (!std::isfinite(lbmParams.U0) || lbmParams.U0 < 0.01f) lbmParams.U0 = 0.1f;

@@ -90,7 +90,9 @@ void updateFlowParams() {
     if (flowParams.minY >= flowParams.maxY) { flowParams.minY -= 0.5f; flowParams.maxY += 0.5f; }
     if (flowParams.minZ >= flowParams.maxZ) { flowParams.minZ -= 0.5f; flowParams.maxZ += 0.5f; }
 
-    flowParams.maxSpeed = std::isfinite(maxSpeedForColor) && maxSpeedForColor > 1e-6f ? maxSpeedForColor : 5.0f;
+    float effMin = 0.0f, effMax = 5.0f;
+    aeroEffectiveSpeedRange(effMin, effMax);
+    flowParams.maxSpeed = effMax;
 
     flowParams.gridNx = g_voxNx;
     flowParams.gridNy = g_voxNy;
@@ -663,19 +665,29 @@ void aeroUpdateCpRange(const float* cpValues, int count) {
     g_cpHi = hi;
 }
 
-void buildCFDSliceMesh(int axis, float pos01, int res,
-                       std::vector<float>& positions,
-                       std::vector<float>& normals,
-                       std::vector<float>& colors) {
-    positions.clear();
-    normals.clear();
-    colors.clear();
+void aeroEffectiveSpeedRange(float& outVMin, float& outVMax) {
+    if (!aeroSliceAutoRange) {
+        outVMin = std::isfinite(aeroSliceVMin) ? aeroSliceVMin : 0.0f;
+        outVMax = std::isfinite(aeroSliceVMax) ? std::max(outVMin + 0.05f, aeroSliceVMax) : outVMin + 10.0f;
+        return;
+    }
+    const float fs = (std::isfinite(flowSpeed) && flowSpeed > 0.01f) ? flowSpeed : 5.0f;
+    float vMax = fs * 1.65f;
+    if (lbmParams.enabled && lbmInitialized && std::isfinite(lbmMaxVelocityWorld) && lbmMaxVelocityWorld > 0.01f) {
+        vMax = std::max(vMax, lbmMaxVelocityWorld * 1.02f);
+    }
+    if (!std::isfinite(vMax) || vMax < 0.05f) vMax = 5.0f;
+    outVMin = 0.0f;
+    outVMax = vMax;
+}
 
-    updateFlowParams();
-    if (res < 8) res = 8;
-    if (res > 128) res = 128;
+void computeSliceBounds(int axis, float pos01,
+                        glm::vec3& outSliceOrigin,
+                        int& outUAxis, int& outVAxis,
+                        float& outUMin, float& outUMax,
+                        float& outVMin, float& outVMax) {
     if (!std::isfinite(pos01)) pos01 = 0.5f;
-    pos01 = glm::clamp(pos01, 0.0f, 1.0f);
+    pos01 = glm::clamp(pos01, -1.0f, 2.0f);
     if (axis < 0 || axis > 2) axis = 1;
 
     glm::vec3 bmin = minBB, bmax = maxBB;
@@ -684,9 +696,8 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
         bmax = glm::vec3(1.0f);
     }
     glm::vec3 ext = glm::max(bmax - bmin, glm::vec3(0.05f));
+    const float lRef = std::max({ext.x, ext.y, ext.z, 0.05f});
 
-    // Плоскость среза проходит через модель по [bmin, bmax], а по двум другим осям
-    // охватывает домен LBM (если он активен) либо аэродинамическую область со следом.
     glm::vec3 dmin, dmax;
     const bool useLBM = (lbmParams.enabled && lbmInitialized && lbmNx > 2 && lbmNy > 2 && lbmNz > 2);
     if (useLBM) {
@@ -698,31 +709,95 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
         dmax = bmax + ext * 1.6f;
     }
 
-    glm::vec3 pSlice = bmin + (bmax - bmin) * pos01;
-    pSlice = glm::clamp(pSlice, dmin, dmax);
+    outSliceOrigin = bmin + (bmax - bmin) * pos01;
+    outSliceOrigin = glm::clamp(outSliceOrigin, dmin - glm::vec3(lRef * 2.0f), dmax + glm::vec3(lRef * 2.0f));
+
+    if (axis == 0) {
+        outUAxis = 2; outVAxis = 1;
+    } else if (axis == 1) {
+        outUAxis = 0; outVAxis = 2;
+    } else {
+        outUAxis = 0; outVAxis = 1;
+    }
+
+    const float scale = std::isfinite(aeroSliceSizeScale) ? glm::clamp(aeroSliceSizeScale, 0.5f, 6.0f) : 1.5f;
+    const float extBack = std::isfinite(aeroSliceExtendBehind) ? glm::clamp(aeroSliceExtendBehind, 0.0f, 5.0f) : 0.5f;
+    const float offU = std::isfinite(aeroSliceOffsetU) ? glm::clamp(aeroSliceOffsetU, -5.0f, 5.0f) * lRef : 0.0f;
+    const float offV = std::isfinite(aeroSliceOffsetV) ? glm::clamp(aeroSliceOffsetV, -5.0f, 5.0f) * lRef : 0.0f;
+
+    float u0 = dmin[outUAxis], u1 = dmax[outUAxis];
+    float v0 = dmin[outVAxis], v1 = dmax[outVAxis];
+    if (!(u1 > u0)) u1 = u0 + 1.0f;
+    if (!(v1 > v0)) v1 = v0 + 1.0f;
+
+    const float bodyCU = 0.5f * (bmin[outUAxis] + bmax[outUAxis]);
+    const float bodyCV = 0.5f * (bmin[outVAxis] + bmax[outVAxis]);
+    const float uCenter = 0.5f * (u0 + u1) * 0.5f + bodyCU * 0.5f + offU;
+    const float vCenter = 0.5f * (v0 + v1) * 0.5f + bodyCV * 0.5f + offV;
+    const float uHalf = 0.5f * (u1 - u0) * scale;
+    const float vHalf = 0.5f * (v1 - v0) * scale;
+
+    outUMin = uCenter - uHalf;
+    outUMax = uCenter + uHalf;
+    outVMin = vCenter - vHalf;
+    outVMax = vCenter + vHalf;
+
+    // Расширение плоскости среза в направлении потока для обзора длинного следа.
+    const float az = glm::radians(std::isfinite(flowAzimuth) ? flowAzimuth : 0.0f);
+    const float el = glm::radians(glm::clamp(std::isfinite(flowElevation) ? flowElevation : 0.0f, -89.0f, 89.0f));
+    glm::vec3 fdir(std::cos(el) * std::cos(az), std::sin(el), std::cos(el) * std::sin(az));
+    if (glm::length(fdir) > 1e-5f) fdir = glm::normalize(fdir);
+    else fdir = glm::vec3(1.0f, 0.0f, 0.0f);
+
+    const float du = fdir[outUAxis] * extBack * lRef;
+    const float dv = fdir[outVAxis] * extBack * lRef;
+    if (du >= 0.0f) outUMax += du; else outUMin += du;
+    if (dv >= 0.0f) outVMax += dv; else outVMin += dv;
+
+    if (!(outUMax > outUMin)) outUMax = outUMin + 1.0f;
+    if (!(outVMax > outVMin)) outVMax = outVMin + 1.0f;
+}
+
+void buildCFDSliceMesh(int axis, float pos01, int res,
+                       std::vector<float>& positions,
+                       std::vector<float>& normals,
+                       std::vector<float>& colors) {
+    positions.clear();
+    normals.clear();
+    colors.clear();
+
+    updateFlowParams();
+    if (res <= 0) res = aeroSliceResolution;
+    if (res < 12) res = 12;
+    if (res > 160) res = 160;
+    if (axis < 0 || axis > 2) axis = 1;
+
+    glm::vec3 pSlice(0.0f);
+    int uAxis = 0, vAxis = 2;
+    float uMin = -1.0f, uMax = 1.0f, vMin = -1.0f, vMax = 1.0f;
+    computeSliceBounds(axis, pos01, pSlice, uAxis, vAxis, uMin, uMax, vMin, vMax);
+
+    glm::vec3 ext = glm::max(maxBB - minBB, glm::vec3(0.05f));
+    const float lRef = std::max({ext.x, ext.y, ext.z, 0.05f});
+    const bool useLBM = (lbmParams.enabled && lbmInitialized && lbmNx > 2 && lbmNy > 2 && lbmNz > 2);
+    glm::vec3 lbmDMin(0.0f), lbmDMax(0.0f);
+    if (useLBM) {
+        glm::vec3 pad(lbmCellSizeX * 0.5f, lbmCellSizeY * 0.5f, lbmCellSizeZ * 0.5f);
+        lbmDMin = glm::vec3(lbmMinX, lbmMinY, lbmMinZ) + pad;
+        lbmDMax = glm::vec3(lbmMaxX, lbmMaxY, lbmMaxZ) - pad;
+    }
 
     glm::vec3 planeNormal(0.0f);
     planeNormal[axis] = 1.0f;
 
-    float uMin = 0.0f, uMax = 1.0f, vMin = 0.0f, vMax = 1.0f;
-    int uAxis = 0, vAxis = 2;
-    if (axis == 0) {
-        uAxis = 2; vAxis = 1;
-    } else if (axis == 1) {
-        uAxis = 0; vAxis = 2;
-    } else {
-        uAxis = 0; vAxis = 1;
-    }
-    uMin = dmin[uAxis]; uMax = dmax[uAxis];
-    vMin = dmin[vAxis]; vMax = dmax[vAxis];
-    if (!(uMax > uMin)) uMax = uMin + 1.0f;
-    if (!(vMax > vMin)) vMax = vMin + 1.0f;
-
-    const float vinf = std::max(1e-4f, glm::length(glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz)));
-    const float maxSpeed = std::max(0.05f, (std::isfinite(flowParams.maxSpeed) && flowParams.maxSpeed > 1e-3f)
-                                            ? flowParams.maxSpeed : vinf * 1.6f);
+    const glm::vec3 vInfVec(flowParams.vx, flowParams.vy, flowParams.vz);
+    const float vinf = std::max(1e-4f, glm::length(vInfVec));
+    float spdMin = 0.0f, spdMax = vinf * 1.65f;
+    aeroEffectiveSpeedRange(spdMin, spdMax);
+    const float spdSpan = std::max(0.05f, spdMax - spdMin);
     const float rho = std::max(1e-3f, airDensity);
     const float qDyn = std::max(1e-6f, 0.5f * rho * vinf * vinf);
+    const float fadeLen = std::max(0.15f, 0.45f * lRef);
 
     const int stride = res + 1;
     std::vector<glm::vec3> gridPos((size_t)stride * stride);
@@ -743,43 +818,80 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
 
             glm::vec3 col(0.16f, 0.17f, 0.20f);
             bool insideSolid = false;
-            if (useLBM) {
+            if (!g_distanceField.empty() && sampleSDFCPU(wp) <= 0.0f) {
+                insideSolid = true;
+            } else if (useLBM &&
+                       wp.x >= lbmDMin.x && wp.x <= lbmDMax.x &&
+                       wp.y >= lbmDMin.y && wp.y <= lbmDMax.y &&
+                       wp.z >= lbmDMin.z && wp.z <= lbmDMax.z) {
                 insideSolid = isLBMSolidWorld(wp);
-            } else if (!g_distanceField.empty()) {
-                insideSolid = (sampleSDFCPU(wp) <= 0.0f);
             }
 
             if (!insideSolid) {
                 if (useLBM) {
+                    const glm::vec3 wpC = glm::clamp(wp, lbmDMin, lbmDMax);
+                    const float outDist = glm::length(wp - wpC);
+                    float wOut = glm::clamp(outDist / fadeLen, 0.0f, 1.0f);
+                    wOut = wOut * wOut * (3.0f - 2.0f * wOut);
+
                     switch (aeroVisMode) {
                         case AeroVisMode::Pressure: {
                             float pPa = 0.0f;
-                            if (!getLBMPressureWorldChecked(wp, &pPa)) pPa = 0.0f;
-                            col = getRealisticPressureColor(pPa / qDyn);
+                            if (!getLBMPressureWorldChecked(wpC, &pPa)) pPa = 0.0f;
+                            float cp = (pPa / qDyn) * (1.0f - wOut);
+                            if (wOut > 1e-4f) {
+                                glm::vec3 vAna = computeVelocityFieldCPU(wp, flowParams);
+                                float spdAna = std::isfinite(vAna.x) ? glm::length(vAna) : vinf;
+                                float cpAna = 1.0f - (spdAna * spdAna) / (vinf * vinf);
+                                cp = cp * (1.0f - wOut) + cpAna * wOut;
+                            }
+                            col = getRealisticPressureColor(cp);
                             break;
                         }
                         case AeroVisMode::Vorticity:
-                            col = getVorticityColor(getLBMVorticityWorld(wp));
+                            col = getVorticityColor(getLBMVorticityWorld(wpC) * (1.0f - wOut));
                             break;
                         case AeroVisMode::QCriterion:
-                            col = getQCriterionColor(getLBMQWorld(wp));
+                            col = getQCriterionColor(getLBMQWorld(wpC) * (1.0f - wOut));
                             break;
                         case AeroVisMode::TurbulentKE:
-                            col = getTKEColor(getLBMTKEWorld(wp));
+                            col = getTKEColor(getLBMTKEWorld(wpC) * (1.0f - wOut));
                             break;
-                        case AeroVisMode::MachNumber:
-                            col = getMachColor(getLBMMachWorld(wp));
+                        case AeroVisMode::MachNumber: {
+                            float m = getLBMMachWorld(wpC);
+                            float mInf = vinf / std::max(1.0f, speedOfSound);
+                            col = getMachColor(m * (1.0f - wOut) + mInf * wOut);
                             break;
+                        }
                         case AeroVisMode::Helicity:
-                            col = getHelicityColor(getLBMHelicityWorld(wp));
+                            col = getHelicityColor(getLBMHelicityWorld(wpC) * (1.0f - wOut));
                             break;
                         case AeroVisMode::TotalPressure:
-                            col = getTotalPressureColor(getLBMTotalPressureWorld(wp), qDyn);
+                            col = getTotalPressureColor(getLBMTotalPressureWorld(wpC) * (1.0f - wOut), qDyn);
                             break;
                         default: {
-                            float spd = getLBMVelocityMagWorld(wp);
-                            if (!std::isfinite(spd)) spd = vinf;
-                            col = getVelocityMagnitudeColor(spd, maxSpeed);
+                            float spdLbm = getLBMVelocityMagWorld(wpC);
+                            if (!std::isfinite(spdLbm)) spdLbm = vinf;
+                            float spd = spdLbm;
+                            if (wOut > 1e-4f) {
+                                float spdFar = vinf;
+                                if (!g_distanceField.empty()) {
+                                    // Вдали от домена LBM плавный переход к потенциально-следовому полю
+                                    float r2 = 0.0f;
+                                    glm::vec3 d = wp - center;
+                                    glm::vec3 fdir = vInfVec / vinf;
+                                    float axial = glm::dot(d, fdir);
+                                    glm::vec3 perp = d - fdir * axial;
+                                    r2 = glm::dot(perp, perp);
+                                    if (axial > 0.0f) {
+                                        float b = lRef * (0.55f + 0.35f * std::sqrt(std::max(0.0f, axial / lRef)));
+                                        float deficit = 0.28f * std::exp(-r2 / (b * b + 1e-4f)) / (1.0f + 0.25f * axial / lRef);
+                                        spdFar = vinf * (1.0f - deficit);
+                                    }
+                                }
+                                spd = spdLbm * (1.0f - wOut) + spdFar * wOut;
+                            }
+                            col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
                             break;
                         }
                     }
@@ -790,7 +902,7 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
                         float cp = 1.0f - (spd * spd) / (vinf * vinf);
                         col = getRealisticPressureColor(cp);
                     } else {
-                        col = getVelocityMagnitudeColor(spd, maxSpeed);
+                        col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
                     }
                 }
             }

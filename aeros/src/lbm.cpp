@@ -1011,8 +1011,8 @@ void initLBM() {
         computeFlowAxis(flowAxis, flowSign, fdir);
 
         float padUser = lbmParams.domainPadding;
-        if (!std::isfinite(padUser)) padUser = 1.0f;
-        padUser = glm::clamp(padUser, 0.0f, 1.0f);
+        if (!std::isfinite(padUser)) padUser = 0.40f;
+        padUser = glm::clamp(padUser, 0.0f, 3.0f);
 
         float padsMin[3], padsMax[3];
         for (int i = 0; i < 3; ++i) {

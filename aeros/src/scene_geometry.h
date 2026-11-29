@@ -145,6 +145,27 @@ inline std::vector<float> sliceOutlineLines(glm::vec3 bmin, glm::vec3 bmax, int 
     return out;
 }
 
+inline std::vector<float> sliceOutlineLinesFromBounds(glm::vec3 sliceOrigin,
+                                                      int uAxis, int vAxis,
+                                                      float uMin, float uMax,
+                                                      float vMin, float vMax,
+                                                      glm::vec3 color) {
+    glm::vec3 c[4] = { sliceOrigin, sliceOrigin, sliceOrigin, sliceOrigin };
+    c[0][uAxis] = uMin; c[0][vAxis] = vMin;
+    c[1][uAxis] = uMax; c[1][vAxis] = vMin;
+    c[2][uAxis] = uMax; c[2][vAxis] = vMax;
+    c[3][uAxis] = uMin; c[3][vAxis] = vMax;
+    std::vector<float> out;
+    out.reserve(8 * 6);
+    for (int i = 0; i < 4; ++i) {
+        const glm::vec3& a = c[i];
+        const glm::vec3& b = c[(i + 1) % 4];
+        out.insert(out.end(), {a.x, a.y, a.z, color.r, color.g, color.b});
+        out.insert(out.end(), {b.x, b.y, b.z, color.r, color.g, color.b});
+    }
+    return out;
+}
+
 // Стрелки подъёмной силы, сопротивления и момента (как updateLiftDragArrows).
 inline std::vector<float> liftDragLines(glm::vec3 origin, glm::vec3 drag, float dragMag,
                                         glm::vec3 lift, float liftMag, glm::vec3 moment,

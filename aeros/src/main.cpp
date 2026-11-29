@@ -847,18 +847,26 @@ int main(int argc, char** argv) {
     }
     if (!hasIniSettings && !cliPresetExplicit && !isLiteMode()) {
         lbmApplyFlagshipPreset();
-        settingsSchemaVersion = 2;
+        settingsSchemaVersion = 3;
         std::cout << "[Main] First-run Flagship LBM preset enabled (MRT + WALE + BFL)" << std::endl;
-    } else if (hasIniSettings && settingsSchemaVersion < 2 && !cliPresetExplicit && !isLiteMode()) {
-        if (lbmParams.collisionMode == (int)LBMCollisionMode::BGK) {
+    } else if (hasIniSettings && settingsSchemaVersion < 3 && !cliPresetExplicit && !isLiteMode()) {
+        if (settingsSchemaVersion < 2 && lbmParams.collisionMode == (int)LBMCollisionMode::BGK) {
             bool keepEnabled = lbmParams.enabled;
             lbmApplyFlagshipPreset();
             lbmParams.enabled = keepEnabled;
             DBG_INFO("миграция aeros_settings.ini: устаревший режим BGK переведён на MRT + WALE + BFL");
         }
-        aeroShowVortexTubes = false;
-        aeroVolumetricEnabled = false;
-        settingsSchemaVersion = 2;
+        if (settingsSchemaVersion < 2) {
+            aeroShowVortexTubes = false;
+            aeroVolumetricEnabled = false;
+        }
+        // v1.43.0: убираем остаточную решётку красных точек (aeroShowAeroAcoustic) от старых версий,
+        // поднимаем тесный домен 0.25 -> 0.40 и синхронизируем дефолтный размер среза.
+        aeroShowAeroAcoustic = false;
+        if (lbmParams.domainPadding <= 0.26f) lbmParams.domainPadding = 0.40f;
+        if (aeroSliceSizeScale < 1.05f) aeroSliceSizeScale = 1.5f;
+        if (aeroSliceExtendBehind < 0.05f) aeroSliceExtendBehind = 0.5f;
+        settingsSchemaVersion = 3;
     }
 
     // v1.34.0 — стартовый экран (главное меню) показывается только если так
@@ -1553,8 +1561,15 @@ int main(int argc, char** argv) {
         // Streamlines need recompute on flow change, ground change, or live LBM progression
         static int prevStreamLbmStep = -1;
         static double prevStreamRefreshTime = -10.0;
+        static int prevNumSL = numStreamlines, prevSLSteps = streamlineSteps, prevSLColorMap = aeroColorMap;
+        static int prevSLSliceAx = aeroSliceAxis;
+        static float prevSLStepSz = streamlineStepSize, prevSLSlicePos = aeroSlicePos;
+        static float prevSLScale = aeroSliceSizeScale, prevSLExtend = aeroSliceExtendBehind;
+        static bool prevSLAutoRng = aeroSliceAutoRange, prevSLSliceShow = (showSlicePlane && aeroShowSlice);
+        static float prevSLVMin = aeroSliceVMin, prevSLVMax = aeroSliceVMax;
         bool needStreamlines = false;
         if (hasModel && showStreamlines) {
+            const bool curSliceShow = (showSlicePlane && aeroShowSlice);
             if (fabs(prevSpeed-flowSpeed) > 1e-3f ||
                 fabs(prevAz-flowAzimuth) > 0.5f ||
                 fabs(prevEl-flowElevation) > 0.5f ||
@@ -1563,7 +1578,19 @@ int main(int argc, char** argv) {
                 fabs(prevWL-wakeLength) > 1e-3f ||
                 fabs(prevAlt-altitude) > 10.0f ||
                 fabs(prevGroundH-aeroGroundHeight) > 1e-3f ||
-                prevGroundEn != aeroGroundEffect) {
+                prevGroundEn != aeroGroundEffect ||
+                prevNumSL != numStreamlines ||
+                prevSLSteps != streamlineSteps ||
+                fabs(prevSLStepSz - streamlineStepSize) > 1e-4f ||
+                prevSLColorMap != aeroColorMap ||
+                prevSLSliceShow != curSliceShow ||
+                prevSLSliceAx != aeroSliceAxis ||
+                fabs(prevSLSlicePos - aeroSlicePos) > 1e-3f ||
+                fabs(prevSLScale - aeroSliceSizeScale) > 1e-3f ||
+                fabs(prevSLExtend - aeroSliceExtendBehind) > 1e-3f ||
+                prevSLAutoRng != aeroSliceAutoRange ||
+                fabs(prevSLVMin - aeroSliceVMin) > 1e-3f ||
+                fabs(prevSLVMax - aeroSliceVMax) > 1e-3f) {
                 needStreamlines = true;
             } else if (simActive && lbmParams.enabled && lbmInitialized &&
                        std::abs(lbmCurrentStep - prevStreamLbmStep) >= 15 &&
@@ -1582,6 +1609,18 @@ int main(int argc, char** argv) {
             prevAlt = altitude;
             prevGroundH = aeroGroundHeight;
             prevGroundEn = aeroGroundEffect;
+            prevNumSL = numStreamlines;
+            prevSLSteps = streamlineSteps;
+            prevSLStepSz = streamlineStepSize;
+            prevSLColorMap = aeroColorMap;
+            prevSLSliceShow = (showSlicePlane && aeroShowSlice);
+            prevSLSliceAx = aeroSliceAxis;
+            prevSLSlicePos = aeroSlicePos;
+            prevSLScale = aeroSliceSizeScale;
+            prevSLExtend = aeroSliceExtendBehind;
+            prevSLAutoRng = aeroSliceAutoRange;
+            prevSLVMin = aeroSliceVMin;
+            prevSLVMax = aeroSliceVMax;
             prevStreamLbmStep = lbmInitialized ? lbmCurrentStep : -1;
             prevStreamRefreshTime = currentFrame;
             computeStreamlines();
@@ -1874,21 +1913,23 @@ int main(int argc, char** argv) {
                                      glm::value_ptr(model),
                                      glm::value_ptr(view),
                                      glm::value_ptr(projection),
-                                     0.72f);
-                    createSlicePlane(aeroSliceAxis, aeroSlicePos);
-                    if (sliceVAO != 0) {
-                        glUseProgram(lineShaderProgram);
-                        glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
-                        glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "view"), 1, GL_FALSE, glm::value_ptr(view));
-                        glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
-                        glUniform1i(glGetUniformLocation(lineShaderProgram, "useVertexColor"), 0);
-                        glUniform1f(glGetUniformLocation(lineShaderProgram, "alpha"), 0.4f);
-                        glUniform3f(glGetUniformLocation(lineShaderProgram, "lineColor"), 0.2f, 0.8f, 1.0f);
-                        glLineWidth(2.0f);
-                        glBindVertexArray(sliceVAO);
-                        glDrawArrays(GL_LINE_LOOP, 0, 4);
-                        glBindVertexArray(0);
-                        glLineWidth(1.0f);
+                                     glm::clamp(aeroSliceAlpha, 0.1f, 1.0f));
+                    if (aeroSliceShowOutline) {
+                        createSlicePlane(aeroSliceAxis, aeroSlicePos);
+                        if (sliceVAO != 0) {
+                            glUseProgram(lineShaderProgram);
+                            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
+                            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "view"), 1, GL_FALSE, glm::value_ptr(view));
+                            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
+                            glUniform1i(glGetUniformLocation(lineShaderProgram, "useVertexColor"), 0);
+                            glUniform1f(glGetUniformLocation(lineShaderProgram, "alpha"), 0.45f);
+                            glUniform3f(glGetUniformLocation(lineShaderProgram, "lineColor"), 0.2f, 0.8f, 1.0f);
+                            glLineWidth(2.0f);
+                            glBindVertexArray(sliceVAO);
+                            glDrawArrays(GL_LINE_LOOP, 0, 4);
+                            glBindVertexArray(0);
+                            glLineWidth(1.0f);
+                        }
                     }
                 }
                 glUseProgram(lineShaderProgram);

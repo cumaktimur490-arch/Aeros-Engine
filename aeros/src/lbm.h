@@ -41,7 +41,7 @@ struct LBMParams {
     bool useTRT = false;
     bool useConvectiveOutlet = true;
     float inletTurbulence = 0.02f;
-    float domainPadding = 0.25f;
+    float domainPadding = 0.40f;
     bool autoViscosity = true;
 
     // v1.39.0 — Флагманская физика:

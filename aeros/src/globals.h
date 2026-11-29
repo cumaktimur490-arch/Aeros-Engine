@@ -198,6 +198,16 @@ extern float aeroGroundHeight;      // высота земли относите�
 extern bool aeroShowSlice;          // срез скорости как на фото 5 (Cybertruck)
 extern int aeroSliceAxis;           // 0=X,1=Y,2=Z
 extern float aeroSlicePos;          // позиция среза 0-1
+extern float aeroSliceSizeScale;    // масштаб размера плоскости среза (0.5..6.0)
+extern float aeroSliceExtendBehind; // дополнительное удлинение среза по потоку (в долях maxDim)
+extern float aeroSliceOffsetU;      // смещение плоскости среза по оси U (в долях maxDim)
+extern float aeroSliceOffsetV;      // смещение плоскости среза по оси V (в долях maxDim)
+extern int   aeroSliceResolution;   // плотность сетки среза (24..160)
+extern float aeroSliceAlpha;        // прозрачность плоскости среза (0.1..1.0)
+extern bool  aeroSliceShowOutline;  // рамка вокруг среза
+extern bool  aeroSliceAutoRange;    // автодиапазон цветовой шкалы скорости
+extern float aeroSliceVMin;         // ручной минимум шкалы скорости (м/с)
+extern float aeroSliceVMax;         // ручной максимум шкалы скорости (м/с)
 extern bool aeroColorStreamlinesByVelocity; // окраска линий тока по скорости как на фото 2
 extern bool aeroShowSeparation;     // подсветка отрыва потока
 extern float aeroRefArea;           // референсная площадь для Cd/Cl

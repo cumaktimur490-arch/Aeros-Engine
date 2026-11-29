@@ -250,8 +250,8 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
 
     bool prevSlice = showSlicePlane;
     if (pipelineRow("pl_slice", 2, IconKind::Slice, _TR("Field Slice (|V|/p)", "Срез поля (|V|/p)"),
-                    uiSelectedLeaf == 5, true, &showSlicePlane, st.theme, 0)) {
-        uiSelectedLeaf = 5;
+                    uiSelectedLeaf == 25, true, &showSlicePlane, st.theme, 0)) {
+        uiSelectedLeaf = 25;
     }
     if (showSlicePlane != prevSlice) aeroShowSlice = showSlicePlane;
 
@@ -500,34 +500,30 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
         const int segs = 32;
         for (int i = 0; i < segs; ++i) {
             float t = 1.0f - (float)i / (float)(segs - 1);
-            float r = 0.0f, g = 0.0f, b = 0.0f;
-            if (aeroColorMap == 1) {
-                r = std::clamp(0.267f + t * (0.993f - 0.267f) * t, 0.0f, 1.0f);
-                g = std::clamp(0.005f + 0.90f * std::sin(t * 1.57f), 0.0f, 1.0f);
-                b = std::clamp(0.329f + 0.50f * std::sin(t * 3.14159f) - 0.20f * t, 0.0f, 1.0f);
-            } else if (aeroColorMap == 3) {
-                r = std::clamp(0.23f + 0.72f * t, 0.0f, 1.0f);
-                g = std::clamp(0.30f + 0.55f * (1.0f - std::fabs(2.0f * t - 1.0f)), 0.0f, 1.0f);
-                b = std::clamp(0.75f - 0.55f * t, 0.0f, 1.0f);
+            glm::vec3 c(0.0f);
+            if (showPressure && !showSlicePlane && !showStreamlines && aeroVisMode == AeroVisMode::Pressure) {
+                float lo = aeroCpAutoRange ? g_cpLo : aeroCpMin;
+                float hi = aeroCpAutoRange ? g_cpHi : aeroCpMax;
+                if (!(hi - lo > 1e-4f)) { lo = -2.0f; hi = 2.0f; }
+                c = pressureColorInRange(lo + (hi - lo) * t, lo, hi);
             } else {
-                r = std::clamp(1.5f - std::fabs(4.0f * t - 3.0f), 0.0f, 1.0f);
-                g = std::clamp(1.5f - std::fabs(4.0f * t - 2.0f), 0.0f, 1.0f);
-                b = std::clamp(1.5f - std::fabs(4.0f * t - 1.0f), 0.0f, 1.0f);
+                c = getVelocityMagnitudeColor(t, 1.0f);
             }
-            ImU32 col = IM_COL32((int)(r * 255.0f), (int)(g * 255.0f), (int)(b * 255.0f), 255);
+            ImU32 col = IM_COL32((int)(std::clamp(c.x, 0.0f, 1.0f) * 255.0f),
+                                 (int)(std::clamp(c.y, 0.0f, 1.0f) * 255.0f),
+                                 (int)(std::clamp(c.z, 0.0f, 1.0f) * 255.0f), 255);
             float sy0 = y0 + (barH * i) / segs;
             float sy1 = y0 + (barH * (i + 1)) / segs + 0.5f;
             dl->AddRectFilled(ImVec2(x0, sy0), ImVec2(x0 + barW, sy1), col);
         }
         dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + barW, y0 + barH), toU32(p.borderStrong));
 
-        float vMin = 0.0f;
-        float vMax = std::max(0.01f, lbmParams.enabled ? (float)lbmMaxVelocityWorld : flowSpeed * 1.5f);
-        if (showPressure && !showSlicePlane && !showStreamlines) {
-            float q = 0.5f * airDensity * flowSpeed * flowSpeed;
+        float vMin = 0.0f, vMax = 1.0f;
+        if (showPressure && !showSlicePlane && !showStreamlines && aeroVisMode == AeroVisMode::Pressure) {
             vMin = aeroCpAutoRange ? g_cpLo : aeroCpMin;
             vMax = aeroCpAutoRange ? g_cpHi : aeroCpMax;
-            if (q > 1e-6f) { vMin /= q; vMax /= q; }
+        } else {
+            aeroEffectiveSpeedRange(vMin, vMax);
         }
         for (int k = 0; k <= 4; ++k) {
             float frac = 1.0f - 0.25f * k;

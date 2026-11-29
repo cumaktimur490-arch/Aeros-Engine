@@ -745,75 +745,104 @@ glm::vec3 getLICColor(float licValue, const glm::vec3& baseColor) {
 // =====================================================
 void computeAeroacousticSources() {
     g_acousticSources.clear();
-    int res = 20;
-    float minX = center.x - maxDim*0.5f, maxX = center.x + maxDim*2.0f;
-    float minY = center.y - maxDim*0.5f, maxY = center.y + maxDim*0.5f;
-    float minZ = center.z - maxDim*0.5f, maxZ = center.z + maxDim*0.5f;
+    const int res = 22;
+    const float vinf = std::max(0.05f, glm::length(glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz)));
+    const glm::vec3 fdir = glm::normalize(glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz) / vinf);
+    glm::vec3 upRef(0.0f, 1.0f, 0.0f);
+    if (std::fabs(glm::dot(upRef, fdir)) > 0.92f) upRef = glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 uAx = glm::normalize(glm::cross(fdir, upRef));
+    const glm::vec3 vAx = glm::normalize(glm::cross(uAx, fdir));
+    const float lRef = std::max(0.05f, maxDim);
+    const float eps = lRef * 0.025f;
+    const float rho = std::max(1e-3f, airDensity);
+    const float normScale = std::max(1e-4f, rho * vinf * vinf * (vinf / lRef));
+
+    auto hash01 = [](int a, int b, int c, int salt) -> float {
+        unsigned int h = (unsigned int)(a * 73856093 ^ b * 19349663 ^ c * 83492791 ^ salt * 2654435761u);
+        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        return (float)(h & 0xFFFFu) / 65535.0f;
+    };
 
     #ifdef _OPENMP
     #pragma omp parallel
     {
         std::vector<AcousticSource> local;
         #pragma omp for nowait
-        for (int k=0; k<res; ++k)
-            for (int j=0; j<res; ++j)
-                for (int i=0; i<res; ++i) {
-                    float x = minX + (maxX-minX)*i/(res-1);
-                    float y = minY + (maxY-minY)*j/(res-1);
-                    float z = minZ + (maxZ-minZ)*k/(res-1);
-                    glm::vec3 pos(x,y,z);
-                    if (sampleSDFCPU(pos) < 0.1f) continue;
+        for (int k = 0; k < res; ++k) {
+            for (int j = 0; j < res; ++j) {
+                for (int i = 0; i < res; ++i) {
+                    const float fa = ((float)i + 0.15f + 0.7f * hash01(i, j, k, 1)) / (float)res;
+                    const float fu = ((float)j + 0.15f + 0.7f * hash01(i, j, k, 2)) / (float)res - 0.5f;
+                    const float fv = ((float)k + 0.15f + 0.7f * hash01(i, j, k, 3)) / (float)res - 0.5f;
+                    const float along = (-0.55f + 2.55f * fa) * lRef;
+                    const glm::vec3 pos = center + fdir * along + uAx * (fu * 1.4f * lRef) + vAx * (fv * 1.4f * lRef);
+                    if (!g_distanceField.empty() && sampleSDFCPU(pos) < lRef * 0.04f) continue;
 
                     glm::vec3 v = computeVelocityFieldCPU(pos, flowParams);
                     float vMag = glm::length(v);
-                    float eps = maxDim*0.02f;
-                    glm::vec3 vx = computeVelocityFieldCPU(pos + glm::vec3(eps,0,0) , flowParams) - computeVelocityFieldCPU(pos - glm::vec3(eps,0,0), flowParams);
-                    glm::vec3 vy = computeVelocityFieldCPU(pos + glm::vec3(0,eps,0) , flowParams) - computeVelocityFieldCPU(pos - glm::vec3(0,eps,0), flowParams);
-                    glm::vec3 vz = computeVelocityFieldCPU(pos + glm::vec3(0,0,eps) , flowParams) - computeVelocityFieldCPU(pos - glm::vec3(0,0,eps), flowParams);
-                    vx /= (2*eps); vy /= (2*eps); vz /= (2*eps);
+                    glm::vec3 dux = (computeVelocityFieldCPU(pos + glm::vec3(eps,0,0), flowParams) -
+                                     computeVelocityFieldCPU(pos - glm::vec3(eps,0,0), flowParams)) / (2.0f * eps);
+                    glm::vec3 duy = (computeVelocityFieldCPU(pos + glm::vec3(0,eps,0), flowParams) -
+                                     computeVelocityFieldCPU(pos - glm::vec3(0,eps,0), flowParams)) / (2.0f * eps);
+                    glm::vec3 duz = (computeVelocityFieldCPU(pos + glm::vec3(0,0,eps), flowParams) -
+                                     computeVelocityFieldCPU(pos - glm::vec3(0,0,eps), flowParams)) / (2.0f * eps);
 
-                    // Тензор Лайтхилла приближенно: T ~ ρ v⊗v
-                    float rho = airDensity;
-                    float Txx = rho * v.x * v.x, Tyy = rho * v.y * v.y, Tzz = rho * v.z * v.z;
-                    float Txy = rho * v.x * v.y, Txz = rho * v.x * v.z, Tyz = rho * v.y * v.z;
-                    float TijMag = sqrtf(Txx*Txx+Tyy*Tyy+Tzz*Tzz+2*(Txy*Txy+Txz*Txz+Tyz*Tyz));
+                    // Вихрево-сдвиговый критерий диполя/квадруполя Лайтхилла (Curl + Strain),
+                    // нормированный на динамический масштаб потока.
+                    const float wx = duy.z - duz.y, wy = duz.x - dux.z, wz = dux.y - duy.x;
+                    const float vortMag = std::sqrt(wx*wx + wy*wy + wz*wz);
+                    const float gradMag = std::sqrt(glm::dot(dux, dux) + glm::dot(duy, duy) + glm::dot(duz, duz));
+                    const float intensity = (rho * vMag * vMag * (0.65f * vortMag + 0.35f * gradMag)) / normScale;
 
-                    // Вторая производная — источник
-                    float divT = vx.x + vy.y + vz.z; // упрощенно
-                    float intensity = TijMag * fabsf(divT) * 0.01f;
-
-                    if (intensity > 0.1f) {
+                    if (intensity > 0.35f) {
                         AcousticSource src;
                         src.position = pos;
                         src.intensity = intensity;
-                        src.frequency = vMag / (maxDim*0.1f + 0.01f); // Strouhal-like
-                        src.direction = vMag>1e-6f ? v/vMag : glm::vec3(1,0,0);
+                        src.frequency = vMag / (lRef * 0.15f + 0.01f);
+                        src.direction = vMag > 1e-6f ? v / vMag : fdir;
                         local.push_back(src);
                     }
                 }
+            }
+        }
         #pragma omp critical
         g_acousticSources.insert(g_acousticSources.end(), local.begin(), local.end());
     }
     #else
-    for (int k=0; k<res; ++k)
-        for (int j=0; j<res; ++j)
-            for (int i=0; i<res; ++i) {
-                float x = minX + (maxX-minX)*i/(res-1);
-                float y = minY + (maxY-minY)*j/(res-1);
-                float z = minZ + (maxZ-minZ)*k/(res-1);
-                glm::vec3 pos(x,y,z);
-                if (sampleSDFCPU(pos) < 0.1f) continue;
+    for (int k = 0; k < res; ++k) {
+        for (int j = 0; j < res; ++j) {
+            for (int i = 0; i < res; ++i) {
+                const float fa = ((float)i + 0.15f + 0.7f * hash01(i, j, k, 1)) / (float)res;
+                const float fu = ((float)j + 0.15f + 0.7f * hash01(i, j, k, 2)) / (float)res - 0.5f;
+                const float fv = ((float)k + 0.15f + 0.7f * hash01(i, j, k, 3)) / (float)res - 0.5f;
+                const float along = (-0.55f + 2.55f * fa) * lRef;
+                const glm::vec3 pos = center + fdir * along + uAx * (fu * 1.4f * lRef) + vAx * (fv * 1.4f * lRef);
+                if (!g_distanceField.empty() && sampleSDFCPU(pos) < lRef * 0.04f) continue;
+
                 glm::vec3 v = computeVelocityFieldCPU(pos, flowParams);
                 float vMag = glm::length(v);
-                float eps = maxDim*0.02f;
-                glm::vec3 vx = computeVelocityFieldCPU(pos + glm::vec3(eps,0,0) , flowParams) - computeVelocityFieldCPU(pos - glm::vec3(eps,0,0), flowParams);
-                vx /= (2*eps);
-                float intensity = airDensity * vMag * vMag * glm::length(vx) * 0.01f;
-                if (intensity > 0.1f) {
-                    AcousticSource src; src.position=pos; src.intensity=intensity; src.frequency=vMag/(maxDim*0.1f+0.01f); src.direction=vMag>1e-6f?v/vMag:glm::vec3(1,0,0);
+                glm::vec3 dux = (computeVelocityFieldCPU(pos + glm::vec3(eps,0,0), flowParams) -
+                                 computeVelocityFieldCPU(pos - glm::vec3(eps,0,0), flowParams)) / (2.0f * eps);
+                glm::vec3 duy = (computeVelocityFieldCPU(pos + glm::vec3(0,eps,0), flowParams) -
+                                 computeVelocityFieldCPU(pos - glm::vec3(0,eps,0), flowParams)) / (2.0f * eps);
+                glm::vec3 duz = (computeVelocityFieldCPU(pos + glm::vec3(0,0,eps), flowParams) -
+                                 computeVelocityFieldCPU(pos - glm::vec3(0,0,eps), flowParams)) / (2.0f * eps);
+                const float wx = duy.z - duz.y, wy = duz.x - dux.z, wz = dux.y - duy.x;
+                const float vortMag = std::sqrt(wx*wx + wy*wy + wz*wz);
+                const float gradMag = std::sqrt(glm::dot(dux, dux) + glm::dot(duy, duy) + glm::dot(duz, duz));
+                const float intensity = (rho * vMag * vMag * (0.65f * vortMag + 0.35f * gradMag)) / normScale;
+
+                if (intensity > 0.35f) {
+                    AcousticSource src;
+                    src.position = pos;
+                    src.intensity = intensity;
+                    src.frequency = vMag / (lRef * 0.15f + 0.01f);
+                    src.direction = vMag > 1e-6f ? v / vMag : fdir;
                     g_acousticSources.push_back(src);
                 }
             }
+        }
+    }
     #endif
 
     // Сортируем по интенсивности

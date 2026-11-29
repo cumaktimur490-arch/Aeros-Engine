@@ -254,31 +254,23 @@ void createSlicePlane(int axis, float pos01) {
     if (sliceVAO == 0) glGenVertexArrays(1, &sliceVAO);
     if (sliceVBO == 0) glGenBuffers(1, &sliceVBO);
 
-    glm::vec3 bmin = minBB, bmax = maxBB;
-    if (!std::isfinite(bmin.x) || glm::length(bmax-bmin) < 1e-6f) {
-        bmin = glm::vec3(-1); bmax = glm::vec3(1);
-    }
-    glm::vec3 p = bmin + (bmax-bmin)*glm::clamp(pos01,0.0f,1.0f);
-    float verts[12];
-    if (axis == 0) {
-        float x = p.x;
-        verts[0]=x; verts[1]=bmin.y; verts[2]=bmin.z;
-        verts[3]=x; verts[4]=bmax.y; verts[5]=bmin.z;
-        verts[6]=x; verts[7]=bmax.y; verts[8]=bmax.z;
-        verts[9]=x; verts[10]=bmin.y; verts[11]=bmax.z;
-    } else if (axis == 1) {
-        float y = p.y;
-        verts[0]=bmin.x; verts[1]=y; verts[2]=bmin.z;
-        verts[3]=bmax.x; verts[4]=y; verts[5]=bmin.z;
-        verts[6]=bmax.x; verts[7]=y; verts[8]=bmax.z;
-        verts[9]=bmin.x; verts[10]=y; verts[11]=bmax.z;
-    } else {
-        float z = p.z;
-        verts[0]=bmin.x; verts[1]=bmin.y; verts[2]=z;
-        verts[3]=bmax.x; verts[4]=bmin.y; verts[5]=z;
-        verts[6]=bmax.x; verts[7]=bmax.y; verts[8]=z;
-        verts[9]=bmin.x; verts[10]=bmax.y; verts[11]=z;
-    }
+    glm::vec3 pSlice(0.0f);
+    int uAxis = 0, vAxis = 2;
+    float uMin = -1.0f, uMax = 1.0f, vMin = -1.0f, vMax = 1.0f;
+    computeSliceBounds(axis, pos01, pSlice, uAxis, vAxis, uMin, uMax, vMin, vMax);
+
+    glm::vec3 c[4] = { pSlice, pSlice, pSlice, pSlice };
+    c[0][uAxis] = uMin; c[0][vAxis] = vMin;
+    c[1][uAxis] = uMax; c[1][vAxis] = vMin;
+    c[2][uAxis] = uMax; c[2][vAxis] = vMax;
+    c[3][uAxis] = uMin; c[3][vAxis] = vMax;
+
+    float verts[12] = {
+        c[0].x, c[0].y, c[0].z,
+        c[1].x, c[1].y, c[1].z,
+        c[2].x, c[2].y, c[2].z,
+        c[3].x, c[3].y, c[3].z
+    };
     glBindVertexArray(sliceVAO);
     glBindBuffer(GL_ARRAY_BUFFER, sliceVBO);
     glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
@@ -301,6 +293,14 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
     struct SliceCacheKey {
         int axis = -1;
         float pos = -1.0f;
+        float sizeScale = -1.0f;
+        float extendBehind = -1.0f;
+        float offU = 9999.0f;
+        float offV = 9999.0f;
+        int res = -1;
+        bool autoRange = true;
+        float vMin = -1.0f;
+        float vMax = -1.0f;
         int visMode = -1;
         int colorMap = -1;
         int lbmStep = -1;
@@ -318,6 +318,14 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
 
     const bool dirty = (sc.axis != aeroSliceAxis) ||
                        (std::fabs(sc.pos - aeroSlicePos) > 1e-4f) ||
+                       (std::fabs(sc.sizeScale - aeroSliceSizeScale) > 1e-4f) ||
+                       (std::fabs(sc.extendBehind - aeroSliceExtendBehind) > 1e-4f) ||
+                       (std::fabs(sc.offU - aeroSliceOffsetU) > 1e-4f) ||
+                       (std::fabs(sc.offV - aeroSliceOffsetV) > 1e-4f) ||
+                       (sc.res != aeroSliceResolution) ||
+                       (sc.autoRange != aeroSliceAutoRange) ||
+                       (std::fabs(sc.vMin - aeroSliceVMin) > 1e-4f) ||
+                       (std::fabs(sc.vMax - aeroSliceVMax) > 1e-4f) ||
                        (sc.visMode != (int)aeroVisMode) ||
                        (sc.colorMap != aeroColorMap) ||
                        (sc.lbmOn != lbmParams.enabled) ||
@@ -332,10 +340,18 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
                        s_pos.empty();
 
     if (dirty) {
-        buildCFDSliceMesh(aeroSliceAxis, aeroSlicePos, 56, s_pos, s_norm, s_col);
+        buildCFDSliceMesh(aeroSliceAxis, aeroSlicePos, aeroSliceResolution, s_pos, s_norm, s_col);
         s_sliceMeshVertCount = (int)(s_pos.size() / 3);
         sc.axis = aeroSliceAxis;
         sc.pos = aeroSlicePos;
+        sc.sizeScale = aeroSliceSizeScale;
+        sc.extendBehind = aeroSliceExtendBehind;
+        sc.offU = aeroSliceOffsetU;
+        sc.offV = aeroSliceOffsetV;
+        sc.res = aeroSliceResolution;
+        sc.autoRange = aeroSliceAutoRange;
+        sc.vMin = aeroSliceVMin;
+        sc.vMax = aeroSliceVMax;
         sc.visMode = (int)aeroVisMode;
         sc.colorMap = aeroColorMap;
         sc.lbmOn = lbmParams.enabled;

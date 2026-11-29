@@ -96,8 +96,8 @@ struct UiLayoutState {
     bool panelsVisible = true;   // мастер-переключатель (F12): скрывает доки, меню и статус остаются
 
     float menuH    = 24.0f;
-    float toolbarH = 32.0f;
-    float statusH  = 22.0f;      // строка состояния — постоянная, не отключается
+    float toolbarH = 34.0f;
+    float statusH  = 26.0f;      // строка состояния — постоянная, не отключается
     float splitter = 6.0f;       // толщина «ручки» разделителя
     float treeW    = 264.0f;
     float propsW   = 470.0f;
@@ -236,7 +236,7 @@ inline UiLayoutRects uiLayoutCompute(const UiLayoutState& s, float W, float H) {
     if (st.layoutPreset == 0) {
         // --- Режим ParaView Stacked: слева единая колонка (Pipeline сверху + Properties снизу) ---
         const bool wantLeft = (st.treePanel || st.propsPanel) && showDocks;
-        float leftW = wantLeft ? std::max(st.treeW, 240.0f) : 0.0f;
+        float leftW = wantLeft ? std::max(st.treeW, 340.0f) : 0.0f;
         if (leftW > W * 0.45f) leftW = std::max(W * 0.45f, UiLayoutState::minTreeW());
         const float vpMin = std::min(140.0f, W * 0.25f);
         if (leftW > 0.0f && leftW + vpMin > W) {

@@ -136,6 +136,14 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
         struct VkSliceCacheKey {
             int axis = -1;
             float pos = -1.0f;
+            float sizeScale = -1.0f;
+            float extendBehind = -1.0f;
+            float offU = 9999.0f;
+            float offV = 9999.0f;
+            int res = -1;
+            bool autoRange = true;
+            float vMin = -1.0f;
+            float vMax = -1.0f;
             int visMode = -1;
             int colorMap = -1;
             int lbmStep = -1;
@@ -152,6 +160,14 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
         static std::vector<float> vkPos, vkNorm, vkCol;
         const bool dirty = (vksc.axis != aeroSliceAxis) ||
                            (std::fabs(vksc.pos - aeroSlicePos) > 1e-4f) ||
+                           (std::fabs(vksc.sizeScale - aeroSliceSizeScale) > 1e-4f) ||
+                           (std::fabs(vksc.extendBehind - aeroSliceExtendBehind) > 1e-4f) ||
+                           (std::fabs(vksc.offU - aeroSliceOffsetU) > 1e-4f) ||
+                           (std::fabs(vksc.offV - aeroSliceOffsetV) > 1e-4f) ||
+                           (vksc.res != aeroSliceResolution) ||
+                           (vksc.autoRange != aeroSliceAutoRange) ||
+                           (std::fabs(vksc.vMin - aeroSliceVMin) > 1e-4f) ||
+                           (std::fabs(vksc.vMax - aeroSliceVMax) > 1e-4f) ||
                            (vksc.visMode != (int)aeroVisMode) ||
                            (vksc.colorMap != aeroColorMap) ||
                            (vksc.lbmOn != lbmParams.enabled) ||
@@ -165,9 +181,17 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
                            (std::fabs(vksc.groundH - aeroGroundHeight) > 1e-4f) ||
                            vkPos.empty();
         if (dirty) {
-            buildCFDSliceMesh(aeroSliceAxis, aeroSlicePos, 56, vkPos, vkNorm, vkCol);
+            buildCFDSliceMesh(aeroSliceAxis, aeroSlicePos, aeroSliceResolution, vkPos, vkNorm, vkCol);
             vksc.axis = aeroSliceAxis;
             vksc.pos = aeroSlicePos;
+            vksc.sizeScale = aeroSliceSizeScale;
+            vksc.extendBehind = aeroSliceExtendBehind;
+            vksc.offU = aeroSliceOffsetU;
+            vksc.offV = aeroSliceOffsetV;
+            vksc.res = aeroSliceResolution;
+            vksc.autoRange = aeroSliceAutoRange;
+            vksc.vMin = aeroSliceVMin;
+            vksc.vMax = aeroSliceVMax;
             vksc.visMode = (int)aeroVisMode;
             vksc.colorMap = aeroColorMap;
             vksc.lbmOn = lbmParams.enabled;
@@ -183,13 +207,20 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
         if (!vkPos.empty()) {
             renderer->sceneSetLighting(false);
             renderer->sceneTriangles(vkPos.data(), vkNorm.data(), vkCol.data(),
-                                     (int)(vkPos.size() / 3), frame.model, glm::vec3(1.0f), 0.72f);
+                                     (int)(vkPos.size() / 3), frame.model, glm::vec3(1.0f),
+                                     glm::clamp(aeroSliceAlpha, 0.1f, 1.0f));
             renderer->sceneSetLighting(lightingEnabled);
         }
-        const std::vector<float> outline = scenegem::sliceOutlineLines(
-            minBB, maxBB, aeroSliceAxis, aeroSlicePos, glm::vec3(0.2f, 0.8f, 1.0f));
-        renderer->sceneLines(outline.data(), (int)(outline.size() / 6), glm::vec3(1.0f), 0.4f, 2.0f,
-                             frame.model);
+        if (aeroSliceShowOutline) {
+            glm::vec3 sOrg(0.0f);
+            int uAx = 0, vAx = 2;
+            float uMn = -1.0f, uMx = 1.0f, vMn = -1.0f, vMx = 1.0f;
+            computeSliceBounds(aeroSliceAxis, aeroSlicePos, sOrg, uAx, vAx, uMn, uMx, vMn, vMx);
+            const std::vector<float> outline = scenegem::sliceOutlineLinesFromBounds(
+                sOrg, uAx, vAx, uMn, uMx, vMn, vMx, glm::vec3(0.2f, 0.8f, 1.0f));
+            renderer->sceneLines(outline.data(), (int)(outline.size() / 6), glm::vec3(1.0f), 0.45f, 2.0f,
+                                 frame.model);
+        }
     }
     if (showLiftDrag) {
         const std::vector<float> arrows = scenegem::liftDragLines(

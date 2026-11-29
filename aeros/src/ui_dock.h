@@ -60,9 +60,14 @@ inline bool uiDockBeginMenuBar(const UiRect& r, float fontScale) {
     if (!r.valid()) return false;
     ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
     ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(r.w, r.h), ImVec2(r.w, r.h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 2.0f));
     const bool open = ImGui::Begin("##AerosMainMenuBar", nullptr,
-                                   uiDockPanelFlags() | ImGuiWindowFlags_MenuBar |
-                                   ImGuiWindowFlags_NoScrollbar);
+                                   uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
+                                   ImGuiWindowFlags_MenuBar |
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
     if (!open) { ImGui::End(); return false; }
     if (fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
     return true;
@@ -78,12 +83,14 @@ inline bool uiDockBeginToolbar(const UiRect& r, float fontScale, int themeId = 0
     const aeroui::ThemePalette& p = aeroui::themePalette(themeId);
     ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
     ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(r.w, r.h), ImVec2(r.w, r.h));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bgToolbar);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
     const bool open = ImGui::Begin("##AerosToolbar", nullptr,
                                    uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
     if (!open) { ImGui::End(); return false; }
     if (fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
@@ -114,10 +121,14 @@ inline bool uiDockBeginStatusBar(const UiRect& r, float fontScale) {
     if (!r.valid()) return false;
     ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
     ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(r.w, r.h), ImVec2(r.w, r.h));
     ImGui::SetNextWindowBgAlpha(1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
     const bool open = ImGui::Begin("##AerosStatusBar", nullptr,
                                    uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
-                                   ImGuiWindowFlags_NoScrollbar);
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
     if (!open) { ImGui::End(); return false; }
     if (fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
     return true;

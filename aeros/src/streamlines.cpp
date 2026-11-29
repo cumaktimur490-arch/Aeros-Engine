@@ -176,60 +176,81 @@ void computeStreamlines() {
     startPlaneCenter.z = glm::clamp(startPlaneCenter.z, flowParams.minZ + 0.1f*maxDim, flowParams.maxZ - 0.1f*maxDim);
     if (!std::isfinite(startPlaneCenter.x)) startPlaneCenter = center - flowDir*maxDim;
 
-    float spread = maxDim * 0.85f;
+    float spread = maxDim * 0.90f;
     if (useLBMDom) {
         const float domSpan = std::min({lbmMaxX - lbmMinX, lbmMaxY - lbmMinY, lbmMaxZ - lbmMinZ});
-        spread = std::min(spread, 0.44f * domSpan);
+        spread = std::min(spread, 0.45f * domSpan);
     }
     if (!std::isfinite(spread) || spread < 1e-6f) spread = 1.0f;
-    int grid = (int)ceilf(sqrtf((float)numStreamlines * 1.3f)); // +30% для отбраковки внутри
-    if (grid < 1) grid = 1;
-    if (grid > 40) grid = 40;
 
     std::vector<glm::vec3> startPoints;
     startPoints.reserve(numStreamlines);
 
-    // Сидинг по аэродинамике: больше точек вблизи центра (где тело) и на краях для вихрей
-    // Используем косинусное распределение для концентрации к центру
-    for (int gy = 0; gy < grid && (int)startPoints.size() < numStreamlines*1.5f; gy++) {
-        for (int gx = 0; gx < grid && (int)startPoints.size() < numStreamlines*1.5f; gx++) {
+    // 1) Если включён CFD-срез, размещаем 25% линий тока в плоскости среза перед телом,
+    //    чтобы сразу была видна плотная картина обтекания в выбранном сечении.
+    if (showSlicePlane && aeroShowSlice && numStreamlines >= 8) {
+        glm::vec3 pSlice(0.0f);
+        int uAx = 0, vAx = 2;
+        float uMn = -1.0f, uMx = 1.0f, vMn = -1.0f, vMx = 1.0f;
+        computeSliceBounds(aeroSliceAxis, aeroSlicePos, pSlice, uAx, vAx, uMn, uMx, vMn, vMx);
+        const float sliceCoord = pSlice[aeroSliceAxis];
+
+        glm::vec3 inPlaneTang = flowDir;
+        inPlaneTang[aeroSliceAxis] = 0.0f;
+        if (glm::length(inPlaneTang) > 1e-4f) {
+            inPlaneTang = glm::normalize(inPlaneTang);
+            glm::vec3 inPlaneOrtho(0.0f);
+            inPlaneOrtho[uAx] = -inPlaneTang[vAx];
+            inPlaneOrtho[vAx] =  inPlaneTang[uAx];
+            if (glm::length(inPlaneOrtho) > 1e-4f) inPlaneOrtho = glm::normalize(inPlaneOrtho);
+
+            const int rakeCount = std::max(4, std::min(numStreamlines / 4, 80));
+            for (int ri = 0; ri < rakeCount; ++ri) {
+                const float frac = (rakeCount <= 1) ? 0.0f : ((float)ri / (float)(rakeCount - 1) - 0.5f) * 2.0f;
+                const float fConc = frac * (0.40f + 0.60f * frac * frac);
+                glm::vec3 sp = center - inPlaneTang * (maxDim * 0.95f) + inPlaneOrtho * (fConc * spread);
+                sp[aeroSliceAxis] = sliceCoord;
+                if (!std::isfinite(sp.x)) continue;
+                if (!projectIntoLBMDomain(sp)) continue;
+                if (!g_distanceField.empty() && sampleSDFCPU(sp) <= 0.0f) continue;
+                startPoints.push_back(sp);
+            }
+        }
+    }
+
+    // 2) Основная 2D-решётка со сгущением к центру (кубическая концентрация к оси тела).
+    const int remGridTarget = std::max(1, numStreamlines - (int)startPoints.size());
+    int grid = (int)ceilf(sqrtf((float)remGridTarget * 1.25f));
+    if (grid < 1) grid = 1;
+    if (grid > 44) grid = 44;
+
+    for (int gy = 0; gy < grid && (int)startPoints.size() < numStreamlines; gy++) {
+        for (int gx = 0; gx < grid && (int)startPoints.size() < numStreamlines; gx++) {
             float fx = (grid <= 1) ? 0.0f : ((float)gx/(grid-1) - 0.5f) * 2.0f;
             float fy = (grid <= 1) ? 0.0f : ((float)gy/(grid-1) - 0.5f) * 2.0f;
-            // Косинусное сгущение к центру
-            float fxCos = sinf(fx * 1.5707963f); // sin для сгущения
-            float fyCos = sinf(fy * 1.5707963f);
-            // Смешиваем равномерное и косинусное 50/50
-            fx = fx*0.5f + fxCos*0.5f;
-            fy = fy*0.5f + fyCos*0.5f;
+            // Сгущение к оси тела (кубическое смешивание: 35% линейного + 65% кубического)
+            fx = fx * (0.35f + 0.65f * fx * fx);
+            fy = fy * (0.35f + 0.65f * fy * fy);
             glm::vec3 sp = startPlaneCenter + right*(fx*spread) + up*(fy*spread);
             if (!std::isfinite(sp.x)) continue;
             if (!projectIntoLBMDomain(sp)) continue;
             if (!g_distanceField.empty() && sampleSDFCPU(sp) <= 0.0f) continue;
-            // Дополнительный фильтр: не стартуем слишком далеко от оси тела (экономия)
-            glm::vec3 toCenter = sp - center;
-            float perpDist = glm::length(toCenter - flowDir * glm::dot(toCenter, flowDir));
-            if (perpDist > maxDim*1.2f) {
-                // 30% шанс оставить для вихрей на периферии
-                float rnd = fabsf(sinf(gx*12.3f + gy*7.7f));
-                if (rnd > 0.3f) continue;
-            }
             startPoints.push_back(sp);
         }
     }
 
-    // Если нужно больше — добавляем точки на передней кромке тела для детального обтекания
+    // 3) Если нужно больше — добавляем концентрические кольца вокруг передней кромки.
     if ((int)startPoints.size() < numStreamlines) {
-        // Точки вокруг передней кромки
-        glm::vec3 LE = center - flowDir * (maxDim*0.5f);
+        glm::vec3 LE = center - flowDir * (maxDim * 0.55f);
         int need = numStreamlines - (int)startPoints.size();
         int rings = (int)sqrtf((float)need) + 1;
         for (int r=0; r<rings && (int)startPoints.size() < numStreamlines; r++) {
-            float radius = (float)(r+1)/rings * maxDim*0.4f;
+            float radius = (float)(r+1)/rings * maxDim*0.48f;
             int pts = 8 + r*4;
             for (int a=0; a<pts && (int)startPoints.size() < numStreamlines; a++) {
                 float ang = (float)a/pts * 6.2831853f;
                 glm::vec3 offset = right * (cosf(ang)*radius) + up * (sinf(ang)*radius);
-                glm::vec3 sp = LE + offset - flowDir * maxDim*0.3f;
+                glm::vec3 sp = LE + offset - flowDir * maxDim*0.25f;
                 if (!std::isfinite(sp.x)) continue;
                 if (!projectIntoLBMDomain(sp)) continue;
                 if (!g_distanceField.empty() && sampleSDFCPU(sp) <= 0.0f) continue;
@@ -242,9 +263,9 @@ void computeStreamlines() {
     int numLines = (int)startPoints.size();
     if (numLines == 0) return;
     std::vector<std::vector<float>> localVerts(numLines);
-    float maxSpeed = flowParams.maxSpeed;
-    if (!std::isfinite(maxSpeed) || maxSpeed < 1e-3f) maxSpeed = flowSpeed * 1.6f;
-    if (maxSpeed < 1e-6f) maxSpeed = 1.0f;
+    float spdMin = 0.0f, spdMax = flowSpeed * 1.65f;
+    aeroEffectiveSpeedRange(spdMin, spdMax);
+    const float spdSpan = std::max(0.05f, spdMax - spdMin);
     float groundY = g_voxMinY + aeroGroundHeight;
 
     #ifdef _OPENMP
@@ -263,7 +284,7 @@ void computeStreamlines() {
         if (!std::isfinite(speedPrev)) speedPrev = flowSpeed;
         glm::vec3 c_prev;
         if (aeroColorStreamlinesByVelocity) {
-            c_prev = getVelocityMagnitudeColor(speedPrev, maxSpeed);
+            c_prev = getVelocityMagnitudeColor(std::max(0.0f, speedPrev - spdMin), spdSpan);
         } else {
             float d_prev = sampleSDFCPU(prev);
             c_prev = colorForPoint(v_prev, d_prev, flowParams);
@@ -329,7 +350,7 @@ void computeStreamlines() {
 
             if (!std::isfinite(pNext.x)) break;
 
-            // Коллизия с телом — скольжение
+            // Коллизия с телом — плавное скольжение по поверхности без пилообразных отскоков
             bool hitBody = false;
             if (!g_distanceField.empty()) {
                 float d = sampleSDFCPU(pNext);
@@ -339,24 +360,25 @@ void computeStreamlines() {
                     float nl = glm::length(n);
                     if (nl > 1e-6f) {
                         n /= nl;
-                        pNext += n * (fabsf(d) + flowParams.cellSizeX*0.7f);
+                        const float pushOut = std::max(flowParams.cellSizeX * 0.28f, 1e-4f * maxDim);
+                        glm::vec3 tang = v - n * glm::dot(v, n);
+                        float tLen = glm::length(tang);
+                        if (tLen > 1e-5f * vRef) {
+                            pNext = p + (tang / tLen) * std::min(glm::length(pNext - p), curDt * speed) + n * (std::fabs(d) + pushOut);
+                        } else {
+                            pNext += n * (std::fabs(d) + pushOut);
+                        }
                         if (sampleSDFCPU(pNext) <= 0.0f) {
-                            // Если все еще внутри и на подветренной — возможно отрыв, терминируем
-                            float flowDotN = glm::dot(flowDir, n);
-                            if (flowDotN > 0) break; // отрыв на подветренной
-                            // Иначе скользим
-                            glm::vec3 tang = v - n * glm::dot(v,n);
-                            if (glm::length(tang) > 1e-6f) {
-                                pNext = p + glm::normalize(tang) * curDt * speed * 0.5f;
-                                if (sampleSDFCPU(pNext) <= 0.0f) break;
-                            } else break;
+                            if (glm::dot(flowDir, n) > 0.25f) break; // отрыв на кормовой кромке
+                            pNext += n * pushOut * 2.0f;
+                            if (sampleSDFCPU(pNext) <= 0.0f) break;
                         }
                     } else break;
                 }
             }
             if (hitBody) {
                 bounceCount++;
-                if (bounceCount >= 3) break;
+                if (bounceCount >= 8) break;
             } else {
                 bounceCount = 0;
             }
@@ -365,17 +387,12 @@ void computeStreamlines() {
                 pNext.y = groundY + flowParams.cellSizeY*0.6f;
             }
 
-            if (useLBMDom) {
-                if (pNext.x < lbmMinX || pNext.x > lbmMaxX ||
-                    pNext.y < lbmMinY || pNext.y > lbmMaxY ||
-                    pNext.z < lbmMinZ || pNext.z > lbmMaxZ)
-                    break;
-            } else {
-                float bigMargin = maxDim * 2.8f;
-                if (!std::isfinite(bigMargin)) bigMargin = 10.0f;
-                if (pNext.x < flowParams.minX - bigMargin || pNext.x > flowParams.maxX + bigMargin ||
-                    pNext.y < flowParams.minY - bigMargin || pNext.y > flowParams.maxY + bigMargin ||
-                    pNext.z < flowParams.minZ - bigMargin || pNext.z > flowParams.maxZ + bigMargin)
+            {
+                float wakeExtend = useLBMDom ? maxDim * std::max(1.2f, aeroSliceSizeScale * 0.65f + aeroSliceExtendBehind) : maxDim * 2.8f;
+                if (!std::isfinite(wakeExtend)) wakeExtend = 10.0f;
+                if (pNext.x < flowParams.minX - wakeExtend || pNext.x > flowParams.maxX + wakeExtend ||
+                    pNext.y < flowParams.minY - wakeExtend || pNext.y > flowParams.maxY + wakeExtend ||
+                    pNext.z < flowParams.minZ - wakeExtend || pNext.z > flowParams.maxZ + wakeExtend)
                     break;
             }
 
@@ -409,7 +426,7 @@ void computeStreamlines() {
 
             glm::vec3 c_p;
             if (aeroColorStreamlinesByVelocity) {
-                c_p = getVelocityMagnitudeColor(speedNext, maxSpeed);
+                c_p = getVelocityMagnitudeColor(std::max(0.0f, speedNext - spdMin), spdSpan);
             } else {
                 float d_p = sampleSDFCPU(pNext);
                 c_p = colorForPoint(vNext, d_p, flowParams);

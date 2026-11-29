@@ -93,6 +93,16 @@ const char* aeroVelocitySourceName(AeroVelocitySource src);
 glm::vec3 computeVelocityFieldCPU(const glm::vec3& p, const FlowParams& prm);
 glm::vec3 colorForPoint(const glm::vec3& v, float sdfDist, const FlowParams& prm);
 
+// Согласованный диапазон скорости [vMin, vMax] для среза, линий тока и цветовой шкалы.
+void aeroEffectiveSpeedRange(float& outVMin, float& outVMax);
+
+// Геометрия редактируемого CFD-среза (разделяется OpenGL, Vulkan и рамкой среза).
+void computeSliceBounds(int axis, float pos01,
+                        glm::vec3& outSliceOrigin,
+                        int& outUAxis, int& outVAxis,
+                        float& outUMin, float& outUMax,
+                        float& outVMin, float& outVMax);
+
 // v1.40.0 — 2D CFD срез скалярного поля (общая генерация для OpenGL и Vulkan).
 // Заполняет треугольную сетку (3 float на вершину в positions/normals/colors).
 void buildCFDSliceMesh(int axis, float pos01, int res,
