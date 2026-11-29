@@ -155,9 +155,12 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
             int vertCount = -1;
             bool groundEn = false;
             float groundH = 9999.0f;
+            float flowTime = -1.0f;
         };
         static VkSliceCacheKey vksc;
         static std::vector<float> vkPos, vkNorm, vkCol;
+        const float curFlowTime = flowParams.time;
+        const bool animDirty = (!lbmParams.enabled && timeScale > 1e-4f && std::fabs(curFlowTime - vksc.flowTime) >= 0.032f);
         const bool dirty = (vksc.axis != aeroSliceAxis) ||
                            (std::fabs(vksc.pos - aeroSlicePos) > 1e-4f) ||
                            (std::fabs(vksc.sizeScale - aeroSliceSizeScale) > 1e-4f) ||
@@ -179,6 +182,7 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
                            (vksc.vertCount != modelVertexCount) ||
                            (vksc.groundEn != aeroGroundEffect) ||
                            (std::fabs(vksc.groundH - aeroGroundHeight) > 1e-4f) ||
+                           animDirty ||
                            vkPos.empty();
         if (dirty) {
             buildCFDSliceMesh(aeroSliceAxis, aeroSlicePos, aeroSliceResolution, vkPos, vkNorm, vkCol);
@@ -203,6 +207,7 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
             vksc.vertCount = modelVertexCount;
             vksc.groundEn = aeroGroundEffect;
             vksc.groundH = aeroGroundHeight;
+            vksc.flowTime = flowParams.time;
         }
         if (!vkPos.empty()) {
             renderer->sceneSetLighting(false);

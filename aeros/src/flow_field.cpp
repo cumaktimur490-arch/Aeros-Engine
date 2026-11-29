@@ -68,10 +68,10 @@ void updateFlowParams() {
     flowParams.vy = dir.y * safeSpeed;
     flowParams.vz = dir.z * safeSpeed;
 
-    flowParams.time = (float)glfwGetTime();
-    if (!std::isfinite(flowParams.time) || flowParams.time < 0) flowParams.time = 0.0f;
     flowParams.timeScale = std::isfinite(timeScale) && timeScale > 0 ? timeScale : 1.0f;
     if (flowParams.timeScale > 10.0f) flowParams.timeScale = 10.0f;
+    flowParams.time = (float)glfwGetTime() * flowParams.timeScale;
+    if (!std::isfinite(flowParams.time) || flowParams.time < 0) flowParams.time = 0.0f;
     flowParams.strouhal = std::isfinite(strouhal) && strouhal > 0 ? strouhal : 0.2f;
     if (flowParams.strouhal > 1.0f) flowParams.strouhal = 1.0f;
     flowParams.wakeStrength = std::isfinite(wakeStrength) && wakeStrength >=0 ? wakeStrength : 0.4f;
@@ -770,7 +770,7 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
     updateFlowParams();
     if (res <= 0) res = aeroSliceResolution;
     if (res < 12) res = 12;
-    if (res > 160) res = 160;
+    if (res > 192) res = 192;
     if (axis < 0 || axis > 2) axis = 1;
 
     glm::vec3 pSlice(0.0f);
@@ -799,10 +799,14 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
     const float rho = std::max(1e-3f, airDensity);
     const float qDyn = std::max(1e-6f, 0.5f * rho * vinf * vinf);
     const float fadeLen = std::max(0.15f, 0.45f * lRef);
+    const float cellDu = (uMax - uMin) / (float)res;
+    const float cellDv = (vMax - vMin) / (float)res;
+    const float cellDiag = std::sqrt(cellDu * cellDu + cellDv * cellDv);
 
     const int stride = res + 1;
     std::vector<glm::vec3> gridPos((size_t)stride * stride);
     std::vector<glm::vec3> gridCol((size_t)stride * stride);
+    std::vector<float> gridSdf((size_t)stride * stride, 1.0f);
 
     #ifdef _OPENMP
     #pragma omp parallel for schedule(static) if(res >= 24)
@@ -817,94 +821,153 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
             wp[uAxis] = uc;
             wp[vAxis] = vc;
 
-            glm::vec3 col(0.16f, 0.17f, 0.20f);
+            float sdfVal = 1.0f;
             bool insideSolid = false;
-            if (!g_distanceField.empty() && sampleSDFCPU(wp) <= 0.0f) {
-                insideSolid = true;
+            if (!g_distanceField.empty()) {
+                sdfVal = sampleSDFCPU(wp);
+                if (sdfVal <= 0.0f) insideSolid = true;
             } else if (useLBM &&
                        wp.x >= lbmDMin.x && wp.x <= lbmDMax.x &&
                        wp.y >= lbmDMin.y && wp.y <= lbmDMax.y &&
                        wp.z >= lbmDMin.z && wp.z <= lbmDMax.z) {
-                insideSolid = isLBMSolidWorld(wp);
+                if (isLBMSolidWorld(wp)) {
+                    insideSolid = true;
+                    sdfVal = -cellDiag;
+                }
             }
 
-            if (!insideSolid) {
-                if (useLBM) {
-                    const glm::vec3 wpC = glm::clamp(wp, lbmDMin, lbmDMax);
-                    const float outDist = glm::length(wp - wpC);
-                    float wOut = glm::clamp(outDist / fadeLen, 0.0f, 1.0f);
-                    wOut = wOut * wOut * (3.0f - 2.0f * wOut);
+            glm::vec3 col(0.0f);
+            if (insideSolid) {
+                // Без ступенчатой серой каймы на границе пограничного слоя:
+                // ставим цвет прилипания (|V|=0) / нейтрального граничного значения.
+                switch (aeroVisMode) {
+                    case AeroVisMode::Pressure:
+                        col = getRealisticPressureColor(0.0f);
+                        break;
+                    case AeroVisMode::Vorticity:
+                        col = getVorticityColor(0.0f);
+                        break;
+                    case AeroVisMode::QCriterion:
+                        col = getQCriterionColor(0.0f);
+                        break;
+                    case AeroVisMode::TurbulentKE:
+                        col = getTKEColor(0.0f);
+                        break;
+                    case AeroVisMode::MachNumber:
+                        col = getMachColor(0.0f);
+                        break;
+                    case AeroVisMode::Helicity:
+                        col = getHelicityColor(0.0f);
+                        break;
+                    case AeroVisMode::TotalPressure:
+                        col = getTotalPressureColor(0.0f, qDyn);
+                        break;
+                    default:
+                        col = getVelocityMagnitudeColor(0.0f, spdSpan);
+                        break;
+                }
+            } else if (useLBM) {
+                const glm::vec3 wpC = glm::clamp(wp, lbmDMin, lbmDMax);
+                const float outDist = glm::length(wp - wpC);
+                float wOut = glm::clamp(outDist / fadeLen, 0.0f, 1.0f);
+                wOut = wOut * wOut * (3.0f - 2.0f * wOut);
 
-                    switch (aeroVisMode) {
-                        case AeroVisMode::Pressure: {
-                            float pPa = 0.0f;
-                            if (!getLBMPressureWorldChecked(wpC, &pPa)) pPa = 0.0f;
-                            float cp = (pPa / qDyn) * (1.0f - wOut);
-                            if (wOut > 1e-4f) {
-                                glm::vec3 vAna = computeVelocityFieldCPU(wp, flowParams);
-                                float spdAna = std::isfinite(vAna.x) ? glm::length(vAna) : vinf;
-                                float cpAna = 1.0f - (spdAna * spdAna) / (vinf * vinf);
-                                cp = cp * (1.0f - wOut) + cpAna * wOut;
-                            }
-                            col = getRealisticPressureColor(cp);
-                            break;
+                switch (aeroVisMode) {
+                    case AeroVisMode::Pressure: {
+                        float pPa = 0.0f;
+                        if (!getLBMPressureWorldChecked(wpC, &pPa)) pPa = 0.0f;
+                        float cp = (pPa / qDyn) * (1.0f - wOut);
+                        if (wOut > 1e-4f) {
+                            glm::vec3 vAna = computeVelocityFieldCPU(wp, flowParams);
+                            float spdAna = std::isfinite(vAna.x) ? glm::length(vAna) : vinf;
+                            float cpAna = 1.0f - (spdAna * spdAna) / (vinf * vinf);
+                            cp = cp * (1.0f - wOut) + cpAna * wOut;
                         }
-                        case AeroVisMode::Vorticity:
-                            col = getVorticityColor(getLBMVorticityWorld(wpC) * (1.0f - wOut));
-                            break;
-                        case AeroVisMode::QCriterion:
-                            col = getQCriterionColor(getLBMQWorld(wpC) * (1.0f - wOut));
-                            break;
-                        case AeroVisMode::TurbulentKE:
-                            col = getTKEColor(getLBMTKEWorld(wpC) * (1.0f - wOut));
-                            break;
-                        case AeroVisMode::MachNumber: {
-                            float m = getLBMMachWorld(wpC);
-                            float mInf = vinf / std::max(1.0f, speedOfSound);
-                            col = getMachColor(m * (1.0f - wOut) + mInf * wOut);
-                            break;
-                        }
-                        case AeroVisMode::Helicity:
-                            col = getHelicityColor(getLBMHelicityWorld(wpC) * (1.0f - wOut));
-                            break;
-                        case AeroVisMode::TotalPressure:
-                            col = getTotalPressureColor(getLBMTotalPressureWorld(wpC) * (1.0f - wOut), qDyn);
-                            break;
-                        default: {
-                            float spdLbm = getLBMVelocityMagWorld(wpC);
-                            if (!std::isfinite(spdLbm)) spdLbm = vinf;
-                            float spd = spdLbm;
-                            if (wOut > 1e-4f) {
-                                float spdFar = vinf;
-                                if (!g_distanceField.empty()) {
-                                    // Вдали от домена LBM плавный переход к потенциально-следовому полю
-                                    float r2 = 0.0f;
-                                    glm::vec3 d = wp - center;
-                                    glm::vec3 fdir = vInfVec / vinf;
-                                    float axial = glm::dot(d, fdir);
-                                    glm::vec3 perp = d - fdir * axial;
-                                    r2 = glm::dot(perp, perp);
-                                    if (axial > 0.0f) {
-                                        float b = lRef * (0.55f + 0.35f * std::sqrt(std::max(0.0f, axial / lRef)));
-                                        float deficit = 0.28f * std::exp(-r2 / (b * b + 1e-4f)) / (1.0f + 0.25f * axial / lRef);
-                                        spdFar = vinf * (1.0f - deficit);
-                                    }
+                        col = getRealisticPressureColor(cp);
+                        break;
+                    }
+                    case AeroVisMode::Vorticity:
+                        col = getVorticityColor(getLBMVorticityWorld(wpC) * (1.0f - wOut));
+                        break;
+                    case AeroVisMode::QCriterion:
+                        col = getQCriterionColor(getLBMQWorld(wpC) * (1.0f - wOut));
+                        break;
+                    case AeroVisMode::TurbulentKE:
+                        col = getTKEColor(getLBMTKEWorld(wpC) * (1.0f - wOut));
+                        break;
+                    case AeroVisMode::MachNumber: {
+                        float m = getLBMMachWorld(wpC);
+                        float mInf = vinf / std::max(1.0f, speedOfSound);
+                        col = getMachColor(m * (1.0f - wOut) + mInf * wOut);
+                        break;
+                    }
+                    case AeroVisMode::Helicity:
+                        col = getHelicityColor(getLBMHelicityWorld(wpC) * (1.0f - wOut));
+                        break;
+                    case AeroVisMode::TotalPressure:
+                        col = getTotalPressureColor(getLBMTotalPressureWorld(wpC) * (1.0f - wOut), qDyn);
+                        break;
+                    default: {
+                        float spdLbm = getLBMVelocityMagWorld(wpC);
+                        if (!std::isfinite(spdLbm)) spdLbm = vinf;
+                        float spd = spdLbm;
+                        if (wOut > 1e-4f) {
+                            float spdFar = vinf;
+                            if (!g_distanceField.empty()) {
+                                // Вдали от домена LBM плавный переход к потенциально-следовому полю
+                                glm::vec3 d = wp - center;
+                                glm::vec3 fdir = vInfVec / vinf;
+                                float axial = glm::dot(d, fdir);
+                                glm::vec3 perp = d - fdir * axial;
+                                float r2 = glm::dot(perp, perp);
+                                if (axial > 0.0f) {
+                                    float b = lRef * (0.55f + 0.35f * std::sqrt(std::max(0.0f, axial / lRef)));
+                                    float deficit = 0.28f * std::exp(-r2 / (b * b + 1e-4f)) / (1.0f + 0.25f * axial / lRef);
+                                    spdFar = vinf * (1.0f - deficit);
                                 }
-                                spd = spdLbm * (1.0f - wOut) + spdFar * wOut;
                             }
-                            col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
-                            break;
+                            spd = spdLbm * (1.0f - wOut) + spdFar * wOut;
                         }
+                        col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
+                        break;
+                    }
+                }
+            } else {
+                glm::vec3 vel = computeVelocityFieldCPU(wp, flowParams);
+                float spd = std::isfinite(vel.x) ? glm::length(vel) : vinf;
+                if (aeroVisMode == AeroVisMode::Pressure) {
+                    float cp = 1.0f - (spd * spd) / (vinf * vinf);
+                    col = getRealisticPressureColor(cp);
+                } else if (aeroVisMode == AeroVisMode::MachNumber) {
+                    col = getMachColor(spd / std::max(1.0f, speedOfSound));
+                } else if (aeroVisMode == AeroVisMode::Vorticity || aeroVisMode == AeroVisMode::QCriterion) {
+                    const float h = std::max(0.01f * lRef, 0.5f * cellDiag);
+                    glm::vec3 vxP = computeVelocityFieldCPU(wp + glm::vec3(h,0,0), flowParams);
+                    glm::vec3 vxM = computeVelocityFieldCPU(wp - glm::vec3(h,0,0), flowParams);
+                    glm::vec3 vyP = computeVelocityFieldCPU(wp + glm::vec3(0,h,0), flowParams);
+                    glm::vec3 vyM = computeVelocityFieldCPU(wp - glm::vec3(0,h,0), flowParams);
+                    glm::vec3 vzP = computeVelocityFieldCPU(wp + glm::vec3(0,0,h), flowParams);
+                    glm::vec3 vzM = computeVelocityFieldCPU(wp - glm::vec3(0,0,h), flowParams);
+                    const float inv2h = 0.5f / h;
+                    const glm::vec3 dvdx = (vxP - vxM) * inv2h;
+                    const glm::vec3 dvdy = (vyP - vyM) * inv2h;
+                    const glm::vec3 dvdz = (vzP - vzM) * inv2h;
+                    const float wx = dvdy.z - dvdz.y;
+                    const float wy = dvdz.x - dvdx.z;
+                    const float wz = dvdx.y - dvdy.x;
+                    const float w2 = wx*wx + wy*wy + wz*wz;
+                    if (aeroVisMode == AeroVisMode::Vorticity) {
+                        col = getVorticityColor(std::sqrt(w2));
+                    } else {
+                        const float sxx = dvdx.x, syy = dvdy.y, szz = dvdz.z;
+                        const float sxy = 0.5f * (dvdy.x + dvdx.y);
+                        const float sxz = 0.5f * (dvdz.x + dvdx.z);
+                        const float syz = 0.5f * (dvdz.y + dvdy.z);
+                        const float s2 = sxx*sxx + syy*syy + szz*szz + 2.0f * (sxy*sxy + sxz*sxz + syz*syz);
+                        col = getQCriterionColor(0.5f * (0.5f * w2 - s2));
                     }
                 } else {
-                    glm::vec3 vel = computeVelocityFieldCPU(wp, flowParams);
-                    float spd = std::isfinite(vel.x) ? glm::length(vel) : vinf;
-                    if (aeroVisMode == AeroVisMode::Pressure) {
-                        float cp = 1.0f - (spd * spd) / (vinf * vinf);
-                        col = getRealisticPressureColor(cp);
-                    } else {
-                        col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
-                    }
+                    col = getVelocityMagnitudeColor(std::max(0.0f, spd - spdMin), spdSpan);
                 }
             }
             if (!std::isfinite(col.x) || !std::isfinite(col.y) || !std::isfinite(col.z))
@@ -914,6 +977,7 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
             const size_t idx = (size_t)iv * stride + iu;
             gridPos[idx] = wp;
             gridCol[idx] = col;
+            gridSdf[idx] = sdfVal;
         }
     }
 
@@ -927,6 +991,13 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
         normals.push_back(planeNormal.x); normals.push_back(planeNormal.y); normals.push_back(planeNormal.z);
         colors.push_back(c.x); colors.push_back(c.y); colors.push_back(c.z);
     };
+    const float deepCut = -cellDiag * 0.35f;
+    auto pushTri = [&](size_t ia, size_t ib, size_t ic) {
+        if (gridSdf[ia] < deepCut && gridSdf[ib] < deepCut && gridSdf[ic] < deepCut) return;
+        pushV(gridPos[ia], gridCol[ia]);
+        pushV(gridPos[ib], gridCol[ib]);
+        pushV(gridPos[ic], gridCol[ic]);
+    };
 
     for (int iv = 0; iv < res; ++iv) {
         for (int iu = 0; iu < res; ++iu) {
@@ -934,12 +1005,8 @@ void buildCFDSliceMesh(int axis, float pos01, int res,
             const size_t i10 = i00 + 1;
             const size_t i01 = i00 + stride;
             const size_t i11 = i01 + 1;
-            pushV(gridPos[i00], gridCol[i00]);
-            pushV(gridPos[i10], gridCol[i10]);
-            pushV(gridPos[i11], gridCol[i11]);
-            pushV(gridPos[i00], gridCol[i00]);
-            pushV(gridPos[i11], gridCol[i11]);
-            pushV(gridPos[i01], gridCol[i01]);
+            pushTri(i00, i10, i11);
+            pushTri(i00, i11, i01);
         }
     }
 }

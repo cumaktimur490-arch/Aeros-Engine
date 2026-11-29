@@ -171,6 +171,7 @@ void updateLBM(float deltaTime, int forceSteps = -1);
 // v1.39.0 — Флагманский пресет и диагностика
 void lbmApplyFlagshipPreset();
 void lbmWarmupCoarseToFine(int coarseSteps = 100);
+void lbmActivateWithPrecompute(int preSteps = 8);
 LBMCollisionMode lbmEffectiveCollisionMode();
 LBMTurbulenceModel lbmEffectiveTurbulenceModel();
 const char* lbmCollisionModeName(LBMCollisionMode m);

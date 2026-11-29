@@ -312,9 +312,13 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
         int vertCount = -1;
         bool groundEn = false;
         float groundH = 9999.0f;
+        float flowTime = -1.0f;
     };
     static SliceCacheKey sc;
     static std::vector<float> s_pos, s_norm, s_col;
+
+    const float curFlowTime = (float)glfwGetTime() * (std::isfinite(timeScale) && timeScale > 0.0f ? std::min(timeScale, 10.0f) : 1.0f);
+    const bool animDirty = (!lbmParams.enabled && timeScale > 1e-4f && std::fabs(curFlowTime - sc.flowTime) >= 0.032f);
 
     const bool dirty = (sc.axis != aeroSliceAxis) ||
                        (std::fabs(sc.pos - aeroSlicePos) > 1e-4f) ||
@@ -337,6 +341,7 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
                        (sc.vertCount != modelVertexCount) ||
                        (sc.groundEn != aeroGroundEffect) ||
                        (std::fabs(sc.groundH - aeroGroundHeight) > 1e-4f) ||
+                       animDirty ||
                        s_pos.empty();
 
     if (dirty) {
@@ -363,6 +368,7 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
         sc.vertCount = modelVertexCount;
         sc.groundEn = aeroGroundEffect;
         sc.groundH = aeroGroundHeight;
+        sc.flowTime = curFlowTime;
 
         if (s_sliceMeshVertCount > 0) {
             if (s_sliceMeshVAO == 0) glGenVertexArrays(1, &s_sliceMeshVAO);

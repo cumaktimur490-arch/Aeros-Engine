@@ -210,7 +210,7 @@ static bool applyLoadedGeometry(std::vector<float>& vertices, std::vector<float>
     }
 
     if (lbmParams.enabled) {
-        initLBM();
+        lbmActivateWithPrecompute(8);
     }
 
     computeStreamlines();

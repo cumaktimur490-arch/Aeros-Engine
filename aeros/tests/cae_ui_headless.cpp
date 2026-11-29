@@ -1384,7 +1384,23 @@ int main(int argc, char** argv) {
             buildCFDSliceMesh(1, 0.5f, 0, pos, nrm, col);
             check(pos.size() == (size_t)32 * 32 * 6 * 3,
                   "buildCFDSliceMesh с res=0 использует aeroSliceResolution");
-            aeroSliceSizeScale = 1.5f; aeroSliceExtendBehind = 0.5f; aeroSliceResolution = 96;
+            aeroSliceSizeScale = 1.5f; aeroSliceExtendBehind = 0.5f; aeroSliceResolution = 128;
+
+            // Проверка 19 встроенных PNG-иконок 32x32 (Carbon Design System)
+            bool allIconsValid = true;
+            for (int k = 0; k < aeroui::kUiPngIconCount; ++k) {
+                int nz = 0;
+                for (int px = 0; px < 32 * 32; ++px) {
+                    if (aeroui::kUiPngIconsAlpha[k][px] > 0) nz++;
+                }
+                if (nz < 40) { allIconsValid = false; break; }
+            }
+            check(aeroui::kUiPngIconCount == 19 && allIconsValid,
+                  "все 19 Carbon PNG-иконок 32x32 содержат корректные альфа-маски");
+            check(aeroui::pngIconSlot(aeroui::IconKind::Eye, true) == 0 &&
+                  aeroui::pngIconSlot(aeroui::IconKind::Eye, false) == 18 &&
+                  aeroui::pngIconSlot(aeroui::IconKind::Spreadsheet, true) == 17,
+                  "pngIconSlot отображает все IconKind и состояние EyeOff");
         }
 
         // Восстановим тему 0 по умолчанию

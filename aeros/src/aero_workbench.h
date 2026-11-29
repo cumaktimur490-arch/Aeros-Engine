@@ -107,7 +107,16 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
                       lbmOn, st.theme,
                       _TR("Toggle LBM solver", "Включить/остановить решатель LBM"))) {
         lbmParams.enabled = !lbmParams.enabled;
-        if (lbmParams.enabled && !lbmInitialized) initLBM();
+        if (lbmParams.enabled) {
+            if (!lbmInitialized && !g_vertices.empty()) {
+                lbmActivateWithPrecompute(8);
+            } else if (lbmInitialized && lbmCurrentStep < 4) {
+                stepLBMCPUEx(6, true);
+                computeLBMVorticityAndQ();
+            }
+            if (showStreamlines) computeStreamlines();
+            updateVertexColors();
+        }
         debugLogAction("тулбар", "LBM %s", lbmParams.enabled ? "включён" : "на паузе");
     }
     ImGui::SameLine(0.0f, 3.0f);
@@ -120,7 +129,7 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
     if (toolbarButton("tb_reset_lbm", IconKind::Reset, nullptr, false, st.theme,
                       _TR("Reset & reinitialize LBM", "Сбросить и переинициализировать LBM"))) {
         if (lbmInitialized) shutdownLBM();
-        if (!g_vertices.empty()) initLBM();
+        if (!g_vertices.empty()) lbmActivateWithPrecompute(8);
         computeStreamlines();
         updateVertexColors();
     }
@@ -234,11 +243,20 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
     if (lbmNegativePops > 0 || lbmBadPops > 0 || lbmULimited > 0) lbmStatus = 3;
     char stepBadge[24];
     std::snprintf(stepBadge, sizeof(stepBadge), "#%d", lbmCurrentStep);
+    const bool prevLbmOn = lbmParams.enabled;
     if (pipelineRow("pl_lbm", 1, IconKind::Solver, lbmLabel, uiSelectedLeaf == 16,
                     true, &lbmParams.enabled, st.theme, lbmStatus,
                     lbmInitialized ? stepBadge : nullptr)) {
-        if (lbmParams.enabled && !lbmInitialized && !g_vertices.empty()) initLBM();
         uiSelectedLeaf = 16;
+    }
+    if (lbmParams.enabled && !prevLbmOn && !g_vertices.empty()) {
+        lbmActivateWithPrecompute(8);
+        if (showStreamlines) computeStreamlines();
+        updateVertexColors();
+    } else if (lbmParams.enabled && !lbmInitialized && !g_vertices.empty()) {
+        lbmActivateWithPrecompute(8);
+        if (showStreamlines) computeStreamlines();
+        updateVertexColors();
     }
 
     bool prevPressure = showPressure;
@@ -355,7 +373,8 @@ inline void drawPropertiesActionBar(int workspace, int themeId) {
                 caeSyncGeometry();
             }
             if (!g_vertices.empty() && lbmParams.enabled && (snap.needsReinit() || !lbmInitialized)) {
-                initLBM();
+                shutdownLBM();
+                lbmActivateWithPrecompute(8);
             }
             if (showStreamlines) computeStreamlines();
             updateVertexColors();

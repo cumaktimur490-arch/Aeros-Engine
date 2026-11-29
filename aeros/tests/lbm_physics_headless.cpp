@@ -693,6 +693,52 @@ int main() {
         shutdownLBM();
     }
 
+    // --- 500 km/h (138.89 m/s) + lbmActivateWithPrecompute + отсечение геометрии в срезе ---
+    {
+        shutdownLBM();
+        makeSphereCase(0.35f);
+        flowAzimuth = 0.0f;
+        flowElevation = 0.0f;
+        flowSpeed = 138.89f; // 500 km/h
+        updateFlowParams();
+        lbmApplyFlagshipPreset();
+        lbmParams.enabled = false;
+
+        lbmActivateWithPrecompute(8);
+        check(lbmParams.enabled && lbmInitialized,
+              "lbmActivateWithPrecompute(8) активирует и инициализирует LBM");
+        check(lbmCurrentStep >= 4,
+              "lbmActivateWithPrecompute(8) предварительно просчитывает >= 4 шагов LBM");
+        check(lbmBadPops == 0 && std::isfinite(lbmAvgRho) && std::fabs(lbmAvgRho - 1.0f) < 0.05f,
+              "LBM на 500 км/ч (138.89 м/с) стабилен без NaN и битых популяций");
+
+        const glm::vec3 pWake(center.x + 0.65f, center.y, center.z);
+        const glm::vec3 pFree(center.x, center.y + 0.9f, center.z);
+        const float vFree = getLBMVelocityMagWorld(pFree);
+        const float vortWake = getLBMVorticityWorld(pWake);
+        check(std::isfinite(vFree) && vFree > 40.0f,
+              "скорость LBM на 500 км/ч масштабируется корректно (> 40 м/с, не обнуляется лимитом velScale=1000)");
+        check(std::isfinite(vortWake) && vortWake > 0.0f,
+              "lbmActivateWithPrecompute сразу рассчитывает завихренность в следе");
+
+        // Срез CFD: треугольники глубоко внутри SDF сферы должны вырезаться (без серой ступенчатой каши)
+        std::vector<float> sPos, sNrm, sCol;
+        aeroSliceAxis = 1;
+        aeroSlicePos = 0.5f;
+        buildCFDSliceMesh(1, 0.5f, 128, sPos, sNrm, sCol);
+        const size_t fullVerts = (size_t)128 * 128 * 6;
+        const size_t gotVerts = sPos.size() / 3;
+        check(gotVerts > 0 && gotVerts < fullVerts,
+              "buildCFDSliceMesh(128) вырезает внутреннюю область твёрдого тела по SDF");
+        bool sliceFinite = true;
+        for (float c : sCol) {
+            if (!std::isfinite(c) || c < -1e-5f || c > 1.0001f) { sliceFinite = false; break; }
+        }
+        check(sliceFinite, "цвета CFD-среза 128x128 на 500 км/ч конечны и в [0, 1]");
+
+        shutdownLBM();
+    }
+
     std::printf("\n=== %s (проверок: %d, ошибок: %d) ===\n", g_failed == 0 ? "ФИЗИКА В ПОРЯДКЕ" : "ЕСТЬ ПРОВАЛЫ", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -742,6 +742,15 @@ static void rebuildLBMTiles() {
     s_tileSignCfg = flowSign;
 }
 
+static inline float sanitizeVelScale(float speed, float u0) {
+    if (!std::isfinite(u0) || u0 < 1e-6f) u0 = 0.08f;
+    if (!std::isfinite(speed) || speed < 0.0f) return 20.0f;
+    float s = speed / u0;
+    if (!std::isfinite(s) || s > 1.0e6f) return 20.0f;
+    if (s < 0.01f) s = 0.01f;
+    return s;
+}
+
 static void computeInletVelocityLB(float& ux, float& uy, float& uz) {
     float az = glm::radians(flowAzimuth);
     float el = glm::radians(flowElevation);
@@ -1771,9 +1780,7 @@ void lbmWarmupCoarseToFine(int coarseSteps) {
     float* __restrict fPtr = f.data();
     const char* __restrict solidPtr = lbmIsSolid.data();
     const char* __restrict groundPtr = lbmIsGround.data();
-    float velScale = flowSpeed / U0mag;
-    if (!std::isfinite(velScale) || velScale > 1000.0f) velScale = 20.0f;
-    if (velScale < 0.01f) velScale = 0.01f;
+    float velScale = sanitizeVelScale(flowSpeed, U0mag);
     const float pFactor = cs2 * velScale * velScale * airDensity;
 
     #ifdef _OPENMP
@@ -1840,10 +1847,26 @@ void lbmWarmupCoarseToFine(int coarseSteps) {
     }
 
     s_didWarmup = true;
+    computeLBMVorticityAndQ();
     auto wt1 = std::chrono::high_resolution_clock::now();
     float warmMs = std::chrono::duration<float, std::milli>(wt1 - wt0).count();
     DBG_PHYS("LBM: прогрев %d шагов на грубой сетке %dx%dx%d завершён за %.1f мс",
              coarseSteps, cNx, cNy, cNz, warmMs);
+}
+
+void lbmActivateWithPrecompute(int preSteps) {
+    lbmParams.enabled = true;
+    if (!lbmInitialized) {
+        initLBM();
+    }
+    if (!lbmInitialized) return;
+    if (preSteps > 0) {
+        const long long total = (long long)lbmNx * (long long)lbmNy * (long long)lbmNz;
+        const int maxBudget = (total > 500000) ? 4 : ((total > 180000) ? 8 : 14);
+        const int stepsToRun = std::max(1, std::min(preSteps, maxBudget));
+        stepLBMCPUEx(stepsToRun, true);
+        computeLBMVorticityAndQ();
+    }
 }
 
 void resetLBM() {
@@ -1973,9 +1996,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
         rebuildLBMTiles();
     }
 
-    float velScale = flowSpeed / U0mag;
-    if (!std::isfinite(velScale) || velScale > 1000.0f) velScale = 20.0f;
-    if (velScale < 0.01f) velScale = 0.01f;
+    float velScale = sanitizeVelScale(flowSpeed, U0mag);
     const float velScale2 = velScale * velScale;
 
     float* __restrict fPtr = f.data();
@@ -2952,9 +2973,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
         maxNuTRef = (nu0 > 1e-9f) ? (maxNuTLocal / nu0) : 0.0f;
         lastEnstRef = (float)(0.5 * enstrophyAcc / (double)sFluidCells) * velScale2;
 
-        float scale = flowSpeed / U0mag;
-        if (!std::isfinite(scale) || scale > 1000.0f) scale = 20.0f;
-        if (scale < 0.01f) scale = 0.01f;
+        float scale = sanitizeVelScale(flowSpeed, U0mag);
         maxVelWRef = maxVelGlobal * scale;
 
         negPopsRef = negPops;
@@ -2999,8 +3018,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
         computeInletVelocityLB(inUx2, inUy2, inUz2);
         float U0mag2 = std::sqrt(inUx2*inUx2 + inUy2*inUy2 + inUz2*inUz2);
         if (!std::isfinite(U0mag2) || U0mag2 < 1e-6f) U0mag2 = 0.08f;
-        float scale = flowSpeed / U0mag2;
-        if (!std::isfinite(scale) || scale > 1000.0f) scale = 20.0f;
+        float scale = sanitizeVelScale(flowSpeed, U0mag2);
         float* __restrict uxW = uxWVec.data();
         float* __restrict uyW = uyWVec.data();
         float* __restrict uzW = uzWVec.data();
@@ -3108,9 +3126,7 @@ float lbmLatticeDtWorld() {
     computeInletVelocityLB(inUx, inUy, inUz);
     float U0mag = std::sqrt(inUx*inUx + inUy*inUy + inUz*inUz);
     if (!std::isfinite(U0mag) || U0mag < 1e-6f) U0mag = 0.08f;
-    float velScale = flowSpeed / U0mag;
-    if (!std::isfinite(velScale) || velScale > 1000.0f) velScale = 20.0f;
-    if (velScale < 0.01f) velScale = 0.01f;
+    float velScale = sanitizeVelScale(flowSpeed, U0mag);
     float dt = dx / velScale;
     if (!std::isfinite(dt) || dt <= 0.0f) return 0.0f;
     if (dt > 1.0f) dt = 1.0f;   // защита от вырожденной сетки: шаг не длиннее секунды
@@ -3528,8 +3544,7 @@ glm::vec3 getLBMVelocityWorld(const glm::vec3& worldPos) {
         computeInletVelocityLB(inUx, inUy, inUz);
         float U0mag = std::sqrt(inUx*inUx + inUy*inUy + inUz*inUz);
         if (!std::isfinite(U0mag) || U0mag < 1e-6f) U0mag = 0.08f;
-        float scale = flowSpeed / U0mag;
-        if (!std::isfinite(scale) || scale > 1000.0f) scale = 20.0f;
+        float scale = sanitizeVelScale(flowSpeed, U0mag);
         vWorld = vLB * scale;
         if (!std::isfinite(vWorld.x)) vWorld = vFree;
         float maxV = flowSpeed * 2.0f; // ограничим 2*Vinf
@@ -4024,9 +4039,7 @@ static bool computeControlVolumeForceWorldFrom(
     computeInletVelocityLB(inUx, inUy, inUz);
     float U0 = std::sqrt(inUx * inUx + inUy * inUy + inUz * inUz);
     if (!std::isfinite(U0) || U0 < 1e-6f) U0 = 0.08f;
-    float velScale = flowSpeed / U0;
-    if (!std::isfinite(velScale) || velScale > 1000.0f) velScale = 20.0f;
-    if (velScale < 0.01f) velScale = 0.01f;
+    float velScale = sanitizeVelScale(flowSpeed, U0);
 
     const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
     const float fScale = rhoPhys * velScale * velScale;

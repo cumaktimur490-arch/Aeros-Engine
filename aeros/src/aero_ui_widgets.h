@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include "aero_ui_theme.h"
+#include "ui_png_icons.h"
 
 namespace aeroui {
 
@@ -46,9 +47,78 @@ inline ImU32 toU32(const ImVec4& c, float alphaMul = 1.0f) {
     return ImGui::ColorConvertFloat4ToU32(v);
 }
 
+inline int pngIconSlot(IconKind kind, bool activeFlag) {
+    if (kind == IconKind::Eye && !activeFlag) return kUiPngEyeOffSlot;
+    const int idx = (int)kind;
+    if (idx < 0 || idx >= kUiPngEyeOffSlot) return 0;
+    return idx;
+}
+
+inline bool ensurePngIconRect(int slot, ImFontAtlasRect* outRect, ImTextureRef* outTexRef) {
+    if (slot < 0 || slot >= kUiPngIconCount || !outRect || !outTexRef) return false;
+    if (!ImGui::GetCurrentContext()) return false;
+    ImGuiIO& io = ImGui::GetIO();
+    if ((io.BackendFlags & ImGuiBackendFlags_RendererHasTextures) == 0) return false;
+    ImFontAtlas* atlas = io.Fonts;
+    if (!atlas || !atlas->RendererHasTextures || !atlas->TexData || !atlas->TexData->Pixels) return false;
+
+    static ImFontAtlas* s_boundAtlas = nullptr;
+    static ImFontAtlasRectId s_rectIds[kUiPngIconCount];
+    static bool s_rectInited = false;
+    if (!s_rectInited || s_boundAtlas != atlas) {
+        for (int i = 0; i < kUiPngIconCount; ++i) s_rectIds[i] = ImFontAtlasRectId_Invalid;
+        s_boundAtlas = atlas;
+        s_rectInited = true;
+    }
+
+    ImFontAtlasRect r{};
+    if (s_rectIds[slot] == ImFontAtlasRectId_Invalid || !atlas->GetCustomRect(s_rectIds[slot], &r)) {
+        const ImFontAtlasRectId newId = atlas->AddCustomRect(kUiPngIconSize, kUiPngIconSize, &r);
+        if (newId == ImFontAtlasRectId_Invalid) return false;
+        s_rectIds[slot] = newId;
+        ImTextureData* tex = atlas->TexData;
+        if (!tex || !tex->Pixels) return false;
+        if (!atlas->GetCustomRect(newId, &r)) return false;
+        const unsigned char* src = kUiPngIconsAlpha[slot];
+        if (tex->Format == ImTextureFormat_RGBA32 && tex->BytesPerPixel == 4) {
+            for (int row = 0; row < kUiPngIconSize; ++row) {
+                unsigned char* dst = (unsigned char*)tex->GetPixelsAt(r.x, r.y + row);
+                for (int colIdx = 0; colIdx < kUiPngIconSize; ++colIdx) {
+                    const unsigned char a = src[row * kUiPngIconSize + colIdx];
+                    dst[colIdx * 4 + 0] = 255;
+                    dst[colIdx * 4 + 1] = 255;
+                    dst[colIdx * 4 + 2] = 255;
+                    dst[colIdx * 4 + 3] = a;
+                }
+            }
+        } else if (tex->Format == ImTextureFormat_Alpha8 && tex->BytesPerPixel == 1) {
+            for (int row = 0; row < kUiPngIconSize; ++row) {
+                unsigned char* dst = (unsigned char*)tex->GetPixelsAt(r.x, r.y + row);
+                std::memcpy(dst, src + row * kUiPngIconSize, kUiPngIconSize);
+            }
+        } else {
+            return false;
+        }
+    }
+
+    *outRect = r;
+    *outTexRef = atlas->TexRef;
+    return true;
+}
+
 inline void drawVectorIcon(ImDrawList* dl, IconKind kind, const ImVec2& center,
                            float r, ImU32 col, bool activeFlag = true) {
     if (!dl || r < 2.0f) return;
+    ImFontAtlasRect iconRect{};
+    ImTextureRef iconTex;
+    if (ensurePngIconRect(pngIconSlot(kind, activeFlag), &iconRect, &iconTex)) {
+        const float half = r * 1.18f;
+        dl->AddImage(iconTex,
+                     ImVec2(center.x - half, center.y - half),
+                     ImVec2(center.x + half, center.y + half),
+                     iconRect.uv0, iconRect.uv1, col);
+        return;
+    }
     const float x = center.x;
     const float y = center.y;
     switch (kind) {

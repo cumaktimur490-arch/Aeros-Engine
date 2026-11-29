@@ -1555,6 +1555,9 @@ int main(int argc, char** argv) {
         auto tForce1 = std::chrono::high_resolution_clock::now();
         perfForcesMs = std::chrono::duration<float, std::milli>(tForce1-tForce0).count();
 
+        if (simActive && !inspectFrozen) {
+            updateFlowParams();
+        }
         // v1.19.0 Interesting features
         if (simActive) updateInterestingFeatures(scaledFrameDt);
 
@@ -1593,8 +1596,12 @@ int main(int argc, char** argv) {
                 fabs(prevSLVMax - aeroSliceVMax) > 1e-3f) {
                 needStreamlines = true;
             } else if (simActive && lbmParams.enabled && lbmInitialized &&
-                       std::abs(lbmCurrentStep - prevStreamLbmStep) >= 15 &&
-                       (currentFrame - prevStreamRefreshTime) >= 0.25) {
+                       std::abs(lbmCurrentStep - prevStreamLbmStep) >= 6 &&
+                       (currentFrame - prevStreamRefreshTime) >= 0.10) {
+                needStreamlines = true;
+            } else if (simActive && !lbmParams.enabled && !inspectFrozen &&
+                       wakeStrength > 0.05f && timeScale > 1e-3f &&
+                       (currentFrame - prevStreamRefreshTime) >= 0.12) {
                 needStreamlines = true;
             }
         }

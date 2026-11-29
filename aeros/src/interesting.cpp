@@ -925,41 +925,49 @@ void initStreaklines() {
 
 void updateStreaklines(float dt) {
     if ((int)g_streaklines.size() != aeroSmokeInjectors) initStreaklines();
+    if (g_streaklines.empty()) return;
+
+    const bool needSeed = (g_streaklines[0].size() <= 1);
+    const int subPasses = needSeed ? 16 : 1;
+    const float stepDt = needSeed ? std::max(dt, 0.025f) : dt;
 
     glm::vec3 flowDir = glm::vec3(flowParams.vx, flowParams.vy, flowParams.vz);
     float fl = glm::length(flowDir);
     if (fl < 1e-6f) flowDir = glm::vec3(1,0,0); else flowDir /= fl;
     glm::vec3 base = center - flowDir * maxDim * 1.0f;
+    const bool useLbmVel = (lbmParams.enabled && lbmInitialized);
 
-    // Добавляем новые точки
-    for (int inj=0; inj<aeroSmokeInjectors; ++inj) {
-        float yOff = (inj - aeroSmokeInjectors/2) * 0.2f * maxDim;
-        glm::vec3 injectPos = base + glm::vec3(0, yOff, 0);
-        StreakPoint pt;
-        pt.pos = injectPos;
-        pt.age = 0;
-        pt.injectorId = inj;
-        g_streaklines[inj].push_back(pt);
-    }
-
-    // Адвектирование
-    #ifdef _OPENMP
-    #pragma omp parallel for
-    #endif
-    for (int inj=0; inj<(int)g_streaklines.size(); ++inj) {
-        for (auto& pt : g_streaklines[inj]) {
-            glm::vec3 v = computeVelocityFieldCPU(pt.pos, flowParams);
-            pt.pos += v * dt;
-            pt.age += dt;
+    for (int pass = 0; pass < subPasses; ++pass) {
+        // Добавляем новые точки
+        for (int inj=0; inj<aeroSmokeInjectors; ++inj) {
+            float yOff = (inj - aeroSmokeInjectors/2) * 0.2f * maxDim;
+            glm::vec3 injectPos = base + glm::vec3(0, yOff, 0);
+            StreakPoint pt;
+            pt.pos = injectPos;
+            pt.age = 0;
+            pt.injectorId = inj;
+            g_streaklines[inj].push_back(pt);
         }
-        // Удаляем старые
-        auto& line = g_streaklines[inj];
-        line.erase(std::remove_if(line.begin(), line.end(), [](const StreakPoint& p){
-            return p.age > 10.0f || glm::length(p.pos - center) > maxDim*5.0f;
-        }), line.end());
-        // Ограничиваем историю
-        if ((int)line.size() > aeroStreakHistory) {
-            line.erase(line.begin(), line.begin() + (line.size() - aeroStreakHistory));
+
+        // Адвектирование
+        #ifdef _OPENMP
+        #pragma omp parallel for
+        #endif
+        for (int inj=0; inj<(int)g_streaklines.size(); ++inj) {
+            for (auto& pt : g_streaklines[inj]) {
+                glm::vec3 v = useLbmVel ? getLBMVelocityWorld(pt.pos) : computeVelocityFieldCPU(pt.pos, flowParams);
+                pt.pos += v * stepDt;
+                pt.age += stepDt;
+            }
+            // Удаляем старые
+            auto& line = g_streaklines[inj];
+            line.erase(std::remove_if(line.begin(), line.end(), [](const StreakPoint& p){
+                return p.age > 10.0f || glm::length(p.pos - center) > maxDim*5.0f;
+            }), line.end());
+            // Ограничиваем историю
+            if ((int)line.size() > aeroStreakHistory) {
+                line.erase(line.begin(), line.begin() + (line.size() - aeroStreakHistory));
+            }
         }
     }
 }

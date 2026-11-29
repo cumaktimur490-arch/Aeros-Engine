@@ -1564,7 +1564,10 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         lbmParams.useTurbulence = true;
         lbmParams.inletTurbulence = 0.02f;
         aeroAdaptiveLBM = true;
-        if (!lbmInitialized) initLBM(); else resetLBM();
+        if (lbmInitialized) shutdownLBM();
+        lbmActivateWithPrecompute(8);
+        if (showStreamlines) computeStreamlines();
+        updateVertexColors();
     }
     ImGui::SameLine();
     if (ImGui::Button(_TR("Disable LBM", "Отключить LBM"))) {
@@ -1889,13 +1892,13 @@ if (uiSelectedLeaf == 9 && ImGui::CollapsingHeader(_TR("Flow", "Поток"), Im
         }
     }
     float displaySpeed = speedFromMS(flowSpeed, speedUnit);
-    float maxDisplay = 10.0f;
+    float maxDisplay = 150.0f;
     switch (speedUnit) {
-        case SPEED_MS: maxDisplay = 30.0f; break;
-        case SPEED_KMH: maxDisplay = 108.0f; break;
-        case SPEED_MPH: maxDisplay = 67.0f; break;
-        case SPEED_KNOTS: maxDisplay = 58.0f; break;
-        case SPEED_FTS: maxDisplay = 98.0f; break;
+        case SPEED_MS: maxDisplay = 150.0f; break;    // до 540 км/ч (покрывает 500 км/ч = 138.89 м/с)
+        case SPEED_KMH: maxDisplay = 500.0f; break;   // до 500 км/ч
+        case SPEED_MPH: maxDisplay = 315.0f; break;   // ~507 км/ч
+        case SPEED_KNOTS: maxDisplay = 275.0f; break; // ~509 км/ч
+        case SPEED_FTS: maxDisplay = 460.0f; break;   // ~505 км/ч
         default: break;
     }
     if (ImGui::SliderFloat("##speed", &displaySpeed, 0.0f, maxDisplay, "%.2f")) {
@@ -2127,7 +2130,7 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
     ImGui::SliderFloat(_TR("Wake Extension", "Удлинение следа"), &aeroSliceExtendBehind, 0.0f, 5.0f, "%.2f L");
     ImGui::SliderFloat(_TR("Offset U", "Смещение U"), &aeroSliceOffsetU, -3.0f, 3.0f, "%.2f L");
     ImGui::SliderFloat(_TR("Offset V", "Смещение V"), &aeroSliceOffsetV, -3.0f, 3.0f, "%.2f L");
-    ImGui::SliderInt(_TR("Grid Resolution", "Детализация сетки"), &aeroSliceResolution, 24, 160);
+    ImGui::SliderInt(_TR("Grid Resolution", "Детализация сетки"), &aeroSliceResolution, 24, 192);
     ImGui::SliderFloat(_TR("Slice Alpha", "Прозрачность"), &aeroSliceAlpha, 0.1f, 1.0f, "%.2f");
 
     ImGui::Separator();
@@ -2152,7 +2155,7 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
     if (ImGui::Button(_TR("Reinit LBM with New Domain", "Перезапустить LBM с новым доменом"))) {
         if (lbmParams.enabled && !g_vertices.empty()) {
             shutdownLBM();
-            initLBM();
+            lbmActivateWithPrecompute(8);
             computeStreamlines();
         }
     }
@@ -2163,7 +2166,7 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
         aeroSliceExtendBehind = 0.5f;
         aeroSliceOffsetU = 0.0f;
         aeroSliceOffsetV = 0.0f;
-        aeroSliceResolution = 96;
+        aeroSliceResolution = 128;
         aeroSliceAlpha = 0.78f;
         aeroSliceAutoRange = true;
     }
@@ -2315,7 +2318,13 @@ if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Display v1.19.0", "От
 }
 
 if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann v1.19.0 Ultra+", "LBM - Решеточный Больцман v1.19.0 Ультра+"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool prevLbmUiOn = lbmParams.enabled;
     ImGui::Checkbox(_TR("Enable LBM (High-Accuracy Physics)", "Включить LBM (Точная физика)"), &lbmParams.enabled);
+    if (lbmParams.enabled && !prevLbmUiOn && !g_vertices.empty()) {
+        lbmActivateWithPrecompute(8);
+        if (showStreamlines) computeStreamlines();
+        updateVertexColors();
+    }
     if (lbmParams.enabled) {
         ImGui::TextColored(ImVec4(0.2f,1,0.8f,1), "%s", _TR("LBM Active — Navier-Stokes, realistic as photos", "LBM Активен — Навье-Стокс, реалистично как на фото"));
     } else {
@@ -2491,7 +2500,10 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
     ImGui::Text("%s: (%.4f, %.4f, %.4f) | Time: %.1f ms", _TR("Cell Size", "Размер ячейки"), lbmCellSizeX, lbmCellSizeY, lbmCellSizeZ, lbmTimeMs);
     if (ImGui::Button(_TR("Init / Reset LBM", "Инициализация / Сброс LBM"))) {
         debugLogAction("кнопка LBM", "инициализация/сброс, сетка %dx%dx%d", lbmNx, lbmNy, lbmNz);
-        initLBM();
+        shutdownLBM();
+        lbmActivateWithPrecompute(8);
+        if (showStreamlines) computeStreamlines();
+        updateVertexColors();
     }
     ImGui::SameLine(); if (ImGui::Button(_TR("Reset Only", "Только сброс"))) {
         debugLogAction("кнопка LBM", "только сброс (шаг был %d)", lbmCurrentStep);
