@@ -182,6 +182,40 @@ set(SOURCES
  src/imgui/imgui_impl_glfw.cpp
  src/imgui/imgui_impl_opengl3.cpp
  src/imgui/imgui_impl_vulkan.cpp
+ src/aeros_ui/aeros_ui.cpp
+ src/aeros_ui/aeros_ui_lua.cpp
+ ${LIBDIR}/lua/lapi.c
+ ${LIBDIR}/lua/lauxlib.c
+ ${LIBDIR}/lua/lbaselib.c
+ ${LIBDIR}/lua/lcode.c
+ ${LIBDIR}/lua/lcorolib.c
+ ${LIBDIR}/lua/lctype.c
+ ${LIBDIR}/lua/ldblib.c
+ ${LIBDIR}/lua/ldebug.c
+ ${LIBDIR}/lua/ldo.c
+ ${LIBDIR}/lua/ldump.c
+ ${LIBDIR}/lua/lfunc.c
+ ${LIBDIR}/lua/lgc.c
+ ${LIBDIR}/lua/linit.c
+ ${LIBDIR}/lua/liolib.c
+ ${LIBDIR}/lua/llex.c
+ ${LIBDIR}/lua/lmathlib.c
+ ${LIBDIR}/lua/lmem.c
+ ${LIBDIR}/lua/loadlib.c
+ ${LIBDIR}/lua/lobject.c
+ ${LIBDIR}/lua/lopcodes.c
+ ${LIBDIR}/lua/loslib.c
+ ${LIBDIR}/lua/lparser.c
+ ${LIBDIR}/lua/lstate.c
+ ${LIBDIR}/lua/lstring.c
+ ${LIBDIR}/lua/lstrlib.c
+ ${LIBDIR}/lua/ltable.c
+ ${LIBDIR}/lua/ltablib.c
+ ${LIBDIR}/lua/ltm.c
+ ${LIBDIR}/lua/lundump.c
+ ${LIBDIR}/lua/lutf8lib.c
+ ${LIBDIR}/lua/lvm.c
+ ${LIBDIR}/lua/lzio.c
 )
 
 if(AEROS_CPU_ONLY)
@@ -235,7 +269,7 @@ if(VULKAN_FOUND)
  target_compile_definitions(aeros-engine PRIVATE HAS_VULKAN_H VULKAN_SUPPORTED)
 endif()
 if(UNIX AND NOT APPLE)
- target_compile_definitions(aeros-engine PRIVATE LINUX GLFW_INCLUDE_NONE)
+ target_compile_definitions(aeros-engine PRIVATE LINUX GLFW_INCLUDE_NONE LUA_USE_POSIX)
 endif()
 
 if(OpenMP_CXX_FOUND)
@@ -269,6 +303,15 @@ else()
  message(STATUS "Linux build — using system GLFW, OpenGL, X11, Vulkan (if found)")
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/ui")
+ add_custom_command(TARGET aeros-engine POST_BUILD
+ COMMAND ${CMAKE_COMMAND} -E copy_directory
+ "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/ui"
+ "$<TARGET_FILE_DIR:aeros-engine>/scripts/ui"
+ COMMENT "Copying Lua UI scripts..."
+ )
+endif()
+
 # Install
 install(TARGETS aeros-engine DESTINATION .)
 if(WIN32)
@@ -283,6 +326,7 @@ endif()
 # PATTERN»). Именно это и валило job сборки, начиная с коммита с удалением sl.*.
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/bin/ DESTINATION . OPTIONAL
  FILES_MATCHING PATTERN "*.stl")
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/ui DESTINATION scripts OPTIONAL)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE DESTINATION . RENAME LICENSE.txt OPTIONAL)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../README.md DESTINATION . RENAME README.txt OPTIONAL)
 

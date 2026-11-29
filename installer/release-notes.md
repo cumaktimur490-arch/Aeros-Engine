@@ -25,6 +25,12 @@
 
 ## Что нового в v__VERSION__
 
+### v1.45.0 — собственное ядро `AerosUI` (C++17) и пользовательские меню на Lua 5.4.7 (`scripts/ui/`)
+
+- **Пользовательские меню и пресеты на Lua 5.4.7 (`scripts/ui/user_menu.lua`):** в главное меню добавлен раздел **Скрипты (Lua)**, а в дерево — узел **Пользовательское меню (Lua)** с горячей перезагрузкой по `Ctrl+F9` (без перезапуска программы).
+- **Безопасность для физики решателей:** скрипты выполняются в песочнице Lua `5.4.7` через `lua_pcall` (без доступа к `os`/`io`), а `aeros.set(key, val)` привязан к `settingsRegistry()` с проверкой `NaN` и ограничением диапазонов `[min, max]`. Ошибка в скрипте не ломает LBM/МКЭ и выводится в панели с кнопкой перезагрузки.
+- **Автономное C++17-ядро `AerosUI` (`aeros/src/aeros_ui/`):** реализованы `DrawList`, `FontAtlas` (`stb_truetype`/`stb_rectpack` + встроенный 5×7 шрифт и 19 Carbon PNG-иконок), темы Dark/Light, меню, таблицы и виджеты без зависимости от Dear ImGui.
+
 ### v1.44.0 — иконки Carbon PNG, скорости до 500 км/ч, мгновенный предпросчёт LBM и живой CFD-срез
 
 - **Иконки Carbon PNG 32×32 в интерфейсе:** все 19 инженерных иконок панели инструментов и **Pipeline Browser** (`Eye`/`EyeOff`, `Play`/`Pause`/`Step`/`Reset`, `Apply`, `Open`, `Camera`, `Theme`, `Split`, `Mesh`, `Solver`, `Slice`, `Streamlines`, `Particles`, `Vortex`, `Forces`, `Spreadsheet`) загружаются в атлас Dear ImGui 1.92 в OpenGL и Vulkan с тонировкой под обе темы.

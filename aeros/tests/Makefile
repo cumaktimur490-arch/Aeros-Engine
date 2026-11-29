@@ -30,8 +30,8 @@ COMMON := $(SRC)/globals.cpp $(SRC)/debug_log.cpp
 
 IMGUI := $(SRC)/imgui
 
-.PHONY: all bench timelapse lbm physclock fem ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim clean
-all: timelapse lbm physclock fem ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim
+.PHONY: all bench timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim clean
+all: timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim
 
 timelapse:
 	g++ $(CXXFLAGS) timelapse_headless.cpp $(SRC)/timelapse.cpp $(SRC)/debug_log.cpp \
@@ -79,6 +79,20 @@ ui:
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp \
 	    -o /tmp/aeros-test-ui -pthread
 	/tmp/aeros-test-ui
+
+# Standalone C++17 AerosUI + embedded Lua 5.4.7 (ZERO Dear ImGui dependency)
+LUA_DIR := ../../libs/lua
+LUA_SRCS := $(addprefix $(LUA_DIR)/,lapi.c lauxlib.c lbaselib.c lcode.c lcorolib.c lctype.c ldblib.c ldebug.c ldo.c ldump.c lfunc.c lgc.c linit.c liolib.c llex.c lmathlib.c lmem.c loadlib.c lobject.c lopcodes.c loslib.c lparser.c lstate.c lstring.c lstrlib.c ltable.c ltablib.c ltm.c lundump.c lutf8lib.c lvm.c lzio.c)
+aeros_ui:
+	mkdir -p /tmp/aeros-lua-obj
+	for f in $(LUA_SRCS); do \
+	    b=$$(basename $$f .c); \
+	    gcc -std=c99 -O1 -Wall -DLUA_USE_POSIX $(EXTRA_CXXFLAGS) -c $$f -o /tmp/aeros-lua-obj/$$b.o; \
+	done
+	g++ $(CXXFLAGS) aeros_ui_core_headless.cpp \
+	    $(SRC)/aeros_ui/aeros_ui.cpp $(SRC)/aeros_ui/aeros_ui_lua.cpp \
+	    /tmp/aeros-lua-obj/*.o -o /tmp/aeros-test-aeros-ui -lm
+	/tmp/aeros-test-aeros-ui
 
 clean:
 	rm -f /tmp/aeros-test-stl /tmp/aeros-test-voxel /tmp/aeros-test-physref /tmp/aeros-test-thermal /tmp/aeros-test-openurl /tmp/aeros-test-validate /tmp/aeros-test-timelapse /tmp/aeros-test-glyphs /tmp/aeros-test-hotkeys /tmp/aeros-test-lbm /tmp/aeros-test-physclock \

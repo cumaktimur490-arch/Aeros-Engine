@@ -190,6 +190,12 @@ cl /c !CXXFLAGS! src\imgui\imgui_impl_opengl3.cpp /Fo:bin\imgui_impl_opengl3.obj
 if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\imgui\imgui_impl_vulkan.cpp /Fo:bin\imgui_impl_vulkan.obj
 if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\aeros_ui\aeros_ui.cpp /Fo:bin\aeros_ui.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\aeros_ui\aeros_ui_lua.cpp /Fo:bin\aeros_ui_lua.obj
+if !errorlevel! neq 0 exit /b 1
+call "%~dp0build-lua-msvc.bat"
+if !errorlevel! neq 0 exit /b 1
 
 echo [Aeros CPU] Compiling icon resource...
 if exist src\app_icon.rc (
@@ -212,7 +218,8 @@ link /LTCG /OUT:bin\main-!OUT_ARCH!.exe ^
  bin\voxel_grid.obj bin\flow_field.obj bin\streamlines.obj ^
  bin\forces.obj bin\model.obj bin\ui.obj bin\atmosphere.obj bin\test_mode.obj bin\lbm.obj bin\thermal_lbm.obj bin\lang.obj bin\fsr.obj bin\framegen.obj bin\interesting.obj bin\vulkan_renderer.obj bin\vulkan_scene.obj bin\lite_config.obj bin\cuda_stub.obj bin\benchmark.obj bin\debug_log.obj bin\timelapse.obj bin\phys_sim.obj bin\glad.obj ^
  bin\imgui.obj bin\imgui_draw.obj bin\imgui_tables.obj bin\imgui_widgets.obj ^
- bin\imgui_impl_glfw.obj bin\imgui_impl_opengl3.obj bin\imgui_impl_vulkan.obj !ICON_RES! ^
+ bin\imgui_impl_glfw.obj bin\imgui_impl_opengl3.obj bin\imgui_impl_vulkan.obj ^
+ bin\aeros_ui.obj bin\aeros_ui_lua.obj bin\lua54.lib !ICON_RES! ^
  /LIBPATH:"!LIBDIR!\glfw\!GLFW_LIBDIR!" glfw3.lib opengl32.lib user32.lib gdi32.lib shell32.lib comdlg32.lib ^
  /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
 

@@ -37,6 +37,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <functional>
 
 #include "globals.h"
 #include "version.h"
@@ -1862,6 +1863,11 @@ inline bool caeLoadDemoBody(int kind) {
 // Главное меню оболочки. Все пункты — реальные действия; неработающих режимов
 // в меню нет (модальный/нестационарный анализы появятся, когда будут готовы).
 // -----------------------------------------------------
+inline std::function<void()>& caeLuaMenuHook() {
+    static std::function<void()> hook;
+    return hook;
+}
+
 inline void caeDrawMainMenu(UiLayoutState& st) {
     StudyProject& pr = studyProject();
     CaeViewState& v = caeView();
@@ -2151,6 +2157,13 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
                        AEROS_VERSION_STRING);
             }
             ImGui::EndMenu();
+        }
+        // ---------- СКРИПТЫ (LUA) ----------
+        if (caeLuaMenuHook()) {
+            if (ImGui::BeginMenu(_TR("Scripts (Lua)", "Скрипты (Lua)"))) {
+                caeLuaMenuHook()();
+                ImGui::EndMenu();
+            }
         }
         ImGui::EndMenuBar();
     }

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Version = "",
     [ValidateSet("x64","x86","arm64","both","all")][string]$Arch = "both",
     [string]$OutputDir = "..\release",
@@ -146,6 +146,12 @@ pause
     if (Test-Path $dbgBat) { Copy-Item $dbgBat -Destination $portableDir -Force }
 
     # README и LICENSE и иконка
+    $luaUiSrc = Join-Path (Join-Path $RootDir "scripts") "ui"
+    if (Test-Path $luaUiSrc) {
+        $luaUiDst = Join-Path (Join-Path $portableDir "scripts") "ui"
+        New-Item -ItemType Directory -Path $luaUiDst -Force | Out-Null
+        Copy-Item (Join-Path $luaUiSrc "*.lua") -Destination $luaUiDst -Force -ErrorAction SilentlyContinue
+    }
     Copy-Item (Join-Path $RootDir "LICENSE") -Destination (Join-Path $portableDir "LICENSE.txt") -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $RootDir "README.md") -Destination (Join-Path $portableDir "README.txt") -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $RootDir "VERSION") -Destination (Join-Path $portableDir "VERSION.txt") -Force -ErrorAction SilentlyContinue

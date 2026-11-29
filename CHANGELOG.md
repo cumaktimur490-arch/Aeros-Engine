@@ -5,6 +5,21 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.45.0] - 2026-11-22
+
+### Новое — ядро C++17 `AerosUI` и встроенный Lua 5.4.7 для пользовательских меню (`scripts/ui/`)
+
+- **Собственное C++17 ядро интерфейса `AerosUI` (`aeros/src/aeros_ui/aeros_ui.{h,cpp}` + `libs/stb/`):**
+  - Реализован автономный immediate-mode движок без зависимости от Dear ImGui: `DrawList`, `FontAtlas` (`stb_truetype.h` v1.26 + `stb_rectpack.h` v1.01 + встроенный пиксельный шрифт 5×7 и упаковка всех 19 Carbon PNG-иконок из `ui_png_icons.h`), ввод `InputState`, темы `Engineering Graphite Dark` и `ParaView Classic Light`, панели, меню, таблицы, слайдеры и диалоги.
+- **Встроенный движок Lua 5.4.7 в песочнице (`libs/lua/`, `aeros/src/aeros_ui/aeros_ui_lua.{h,cpp}`):**
+  - В проекте вендорирован стандартный C99-код Lua `5.4.7` (без зависимостей от LuaJIT/внешних DLL, переносимо между Windows x64/x86/arm64, Linux и Lite).
+  - Скрипты выполняются в изолированной среде (`os`, `io`, `package`, `debug`, `dofile`, `loadfile` отключены); все вызовы `aeros.set(key, val)` проходят через `settingsRegistry()` (`settings_table.inc`) с проверкой `NaN`/`Inf` и строгим ограничением `[mn, mx]`, не затрагивая расчётные циклы LBM и МКЭ.
+  - Любые синтаксические и runtime-ошибки Lua перехватываются `lua_pcall` и отображаются в UI без сбоев и остановки решателя.
+- **Редактируемое меню и пресеты (`scripts/ui/user_menu.lua`, меню «Скрипты (Lua)», узел `Пользовательское меню (Lua)`):**
+  - Пользователь может редактировать `scripts/ui/user_menu.lua` и мгновенно обновлять интерфейс кнопкой **Перезагрузить Lua UI** или комбинацией `Ctrl+F9`.
+  - Пакет `scripts/ui/` включён в `CMakeLists.txt`, `Makefile.linux`, портативные сборки (`build-portable.ps1`) и все установщики Windows (`x64`/`x86`/`arm64`/`Lite`).
+  - Добавлен автономный headless-набор `aeros_ui` (`28/28` проверок без ImGui, включая ASan+UBSan).
+
 ## [1.44.0] - 2026-11-22
 
 ### Новое и исправлено — иконки Carbon PNG в интерфейсе, скорости до 500 км/ч, мгновенный предпросчёт LBM и живая динамика CFD-среза

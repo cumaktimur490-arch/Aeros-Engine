@@ -239,6 +239,11 @@ rem линковки нет ни SDK, ни .lib.
 
 echo [Aeros] Starting nvcc compilation for !OUT_ARCH! renderer=!RENDERER! ...
 
+call "%~dp0build-lua-msvc.bat"
+if !errorlevel! neq 0 (
+ echo [WARN] Lua MSVC build failed, continuing to fallback...
+)
+
 nvcc !NVCC_ARCH! !NVCC_FLAGS! -std=c++17 -Xcompiler /MD -Xcompiler /EHsc ^
  -I "!LIBDIR!\glfw\include" ^
  -I "!LIBDIR!\glad\include" ^
@@ -250,10 +255,12 @@ nvcc !NVCC_ARCH! !NVCC_FLAGS! -std=c++17 -Xcompiler /MD -Xcompiler /EHsc ^
  src\main.cpp src\globals.cpp src\input.cpp src\gl_utils.cpp src\stl_loader.cpp ^
  src\voxel_grid.cpp src\flow_field.cpp src\streamlines.cpp ^
  src\forces.cpp src\model.cpp src\ui.cpp src\atmosphere.cpp src\test_mode.cpp src\lbm.cpp src\thermal_lbm.cpp src\lang.cpp src\fsr.cpp src\framegen.cpp src\interesting.cpp src\vulkan_renderer.cpp src\vulkan_scene.cpp src\lite_config.cpp src\benchmark.cpp src\debug_log.cpp src\timelapse.cpp src\phys_sim.cpp ^
+ src\aeros_ui\aeros_ui.cpp src\aeros_ui\aeros_ui_lua.cpp ^
  src\glad.c src\kernel.cu ^
  src\imgui\imgui.cpp src\imgui\imgui_draw.cpp src\imgui\imgui_tables.cpp src\imgui\imgui_widgets.cpp ^
  src\imgui\imgui_impl_glfw.cpp src\imgui\imgui_impl_opengl3.cpp ^
  src\imgui\imgui_impl_vulkan.cpp ^
+ bin\lua54.lib ^
  -L "!LIBDIR!\glfw\!GLFW_LIBDIR!" ^
  -lglfw3 -lopengl32 -luser32 -lgdi32 -lshell32 -lcomdlg32 !ICON_RES! ^
  -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup ^

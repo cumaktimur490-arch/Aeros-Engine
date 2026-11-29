@@ -24,6 +24,7 @@ OBJDIR = obj
 # -march=native делает бинарь непригодным для других CPU (и ломает запуск на
 # железе без AVX2). Для сборки под свою машину: make ARCHFLAGS="-march=native"
 ARCHFLAGS ?=
+CFLAGS = -std=c99 -O2 $(ARCHFLAGS) -fPIC -DLUA_USE_POSIX
 CXXFLAGS = -std=c++17 -O3 $(ARCHFLAGS) -ffast-math -fopenmp -fPIC
 # v1.33.0 — заголовки Vulkan поставляются с движком (libs/vulkan/include),
 # поэтому Vulkan SDK при сборке не нужен: функции берутся у системного
@@ -100,7 +101,14 @@ SOURCES = \
  $(SRCDIR)/imgui/imgui_widgets.cpp \
  $(SRCDIR)/imgui/imgui_impl_glfw.cpp \
  $(SRCDIR)/imgui/imgui_impl_opengl3.cpp \
- $(SRCDIR)/imgui/imgui_impl_vulkan.cpp
+ $(SRCDIR)/imgui/imgui_impl_vulkan.cpp \
+ $(SRCDIR)/aeros_ui/aeros_ui.cpp \
+ $(SRCDIR)/aeros_ui/aeros_ui_lua.cpp
+
+LUA_C_NAMES = lapi lauxlib lbaselib lcode lcorolib lctype ldblib ldebug ldo ldump \
+ lfunc lgc linit liolib llex lmathlib lmem loadlib lobject lopcodes loslib \
+ lparser lstate lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio
+LUA_OBJS = $(LUA_C_NAMES:%=$(OBJDIR)/lua/%.o)
 
 ifeq ($(CUDA_AVAILABLE),yes)
  SOURCES += $(SRCDIR)/kernel.cu
@@ -111,6 +119,7 @@ endif
 OBJECTS = $(SOURCES:%.cpp=$(OBJDIR)/%.o)
 OBJECTS := $(OBJECTS:%.c=$(OBJDIR)/%.o)
 OBJECTS := $(OBJECTS:%.cu=$(OBJDIR)/%.o)
+OBJECTS += $(LUA_OBJS)
 
 TARGET = $(BINDIR)/aeros-engine-linux-$(ARCH)
 TARGET_VULKAN = $(BINDIR)/aeros-engine-vulkan-$(ARCH)
@@ -136,7 +145,12 @@ $(OBJDIR)/%.o: %.cpp | $(OBJDIR)
 $(OBJDIR)/%.o: %.c | $(OBJDIR)
 	@mkdir -p $(dir $@)
 	@echo "[CC] $<"
-	@$(CC) $(CXXFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -I$(LIBDIR)/glad/include -c $< -o $@
+
+$(OBJDIR)/lua/%.o: $(LIBDIR)/lua/%.c | $(OBJDIR)
+	@mkdir -p $(dir $@)
+	@echo "[CC Lua] $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJDIR)/kernel.o: $(SRCDIR)/kernel.cu | $(OBJDIR)
 	@mkdir -p $(dir $@)
@@ -229,6 +243,7 @@ package:
 	@cp $(TARGET) $(BINDIR)/package/
 	@cp -r ../README.md ../LICENSE $(BINDIR)/package/ 2>/dev/null || true
 	@cp -r ../models $(BINDIR)/package/ 2>/dev/null || true
+	@mkdir -p $(BINDIR)/package/scripts && cp -r ../scripts/ui $(BINDIR)/package/scripts/ 2>/dev/null || true
 	@tar -czf $(BINDIR)/aeros-engine-$(VERSION)-linux-$(ARCH).tar.gz -C $(BINDIR)/package .
 	@echo "[Package] Created $(BINDIR)/aeros-engine-$(VERSION)-linux-$(ARCH).tar.gz"
 

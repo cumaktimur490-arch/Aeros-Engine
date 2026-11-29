@@ -75,6 +75,7 @@ Source: "..\aeros\bin\glfw3.dll"; DestDir: "{app}"; Flags: ignoreversion skipifs
 ; Models
 Source: "..\aeros\bin\*.stl"; DestDir: "{app}\models"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\models\*.stl"; DestDir: "{app}\models"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\scripts\ui\*.lua"; DestDir: "{app}\scripts\ui"; Flags: ignoreversion skipifsourcedoesntexist
 ; Config — Lite defaults
 Source: "..\aeros\bin\*.ini"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; Scripts

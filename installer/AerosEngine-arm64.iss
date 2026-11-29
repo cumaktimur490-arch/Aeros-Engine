@@ -68,6 +68,7 @@ Source: "..\aeros\bin\glfw3-arm64.dll"; DestDir: "{app}"; DestName: "glfw3.dll";
 ; Модели STL — примеры
 Source: "..\aeros\bin\*.stl"; DestDir: "{app}\models"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\aeros\2.stl"; DestDir: "{app}\models"; DestName: "2.stl"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\scripts\ui\*.lua"; DestDir: "{app}\scripts\ui"; Flags: ignoreversion skipifsourcedoesntexist
 ; Run helper
 Source: "..\aeros\bin\run.bat"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; v1.25.0 — отладочный отчёт для разработчика (то же, что F10 в программе)
