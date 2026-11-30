@@ -55,4 +55,26 @@ extern "C" void cudaReleaseAll();
 // чтобы при сбое GPU мгновенно переключиться на CPU и записать причину в журнал.
 extern "C" int cudaConsumeError(char* buf, int bufSize);
 
+// =====================================================
+// CUDA D3Q19 LBM (v1.46.0): инициализация, батч шагов и очистка
+// =====================================================
+struct CudaLbmConfig {
+    int   nx, ny, nz;
+    float tau;
+    float smagorinskyC;
+    float inUx, inUy, inUz;
+    int   flowAxis;
+    int   flowSign;
+    int   useConvectiveOutlet;
+    int   spongeLayers;
+    float spongeStrength;
+    int   collisionMode; // 0=BGK, 1=TRT
+};
+
+extern "C" int  cudaLbmAvailable();
+extern "C" int  cudaLbmInit(const unsigned char* solidMask, const float* fInit, const CudaLbmConfig* cfg);
+extern "C" int  cudaLbmStep(int steps, const CudaLbmConfig* cfg,
+                            float* outRho, float* outUx, float* outUy, float* outUz);
+extern "C" void cudaLbmShutdown();
+
 #endif // CUDA_API_H

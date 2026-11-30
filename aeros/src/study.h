@@ -110,7 +110,8 @@ inline const char* unitSystemName(StudyUnitSystem s)      { return s == StudyUni
 enum class StudyAnalysis {
     AeroCFD = 0,        // обтекание: LBM (существующие модули Aeros)
     LinearStatic = 1,   // линейный статический прочностной анализ
-    SteadyThermal = 2   // стационарный тепловой анализ
+    SteadyThermal = 2,  // стационарный тепловой анализ
+    Modal = 3           // модальный анализ (собственные частоты и формы колебаний)
 };
 
 inline const char* studyAnalysisName(StudyAnalysis a) {
@@ -118,6 +119,7 @@ inline const char* studyAnalysisName(StudyAnalysis a) {
         case StudyAnalysis::AeroCFD:       return "Аэродинамика (LBM)";
         case StudyAnalysis::LinearStatic:  return "Линейная статика";
         case StudyAnalysis::SteadyThermal: return "Стационарная теплопередача";
+        case StudyAnalysis::Modal:         return "Модальный анализ";
     }
     return "не задан";
 }
@@ -378,6 +380,7 @@ struct StudySolverSettings {
     bool   reactions      = true;  // считать реакции в закреплениях
     bool   nodalAverage   = true;  // осреднять напряжения/потоки по узлам
     int    threads        = 0;     // 0 = все доступные
+    int    modalModes     = 5;     // число собственных форм для модального анализа (1..10)
 };
 
 // -----------------------------------------------------
@@ -421,6 +424,13 @@ struct StudyResults {
     double massKg            = 0;   // кг
     double volumeM3          = 0;   // м3
 
+    // модальный анализ
+    std::vector<double> modalFrequenciesHz;
+    std::vector<std::vector<double>> modalModeUx;
+    std::vector<std::vector<double>> modalModeUy;
+    std::vector<std::vector<double>> modalModeUz;
+    int activeModalMode = 0;
+
     // сходимость
     int    iterations       = 0;
     double initialResidual  = 0;
@@ -446,6 +456,9 @@ struct StudyResults {
         heatRateIn = 0; heatRateOut = 0; heatRateConvective = 0; heatRateImposed = 0;
         heatReaction.clear();
         strainEnergy = massKg = volumeM3 = 0;
+        modalFrequenciesHz.clear();
+        modalModeUx.clear(); modalModeUy.clear(); modalModeUz.clear();
+        activeModalMode = 0;
         iterations = 0; initialResidual = finalResidual = solveTimeMs = 0;
         residualHistory.clear(); warnings.clear(); errorMessage.clear();
     }
@@ -472,6 +485,10 @@ struct StudyProject {
 
     std::vector<StudyMaterial> materials;
     std::vector<StudyLoad>     loads;           // условия и нагрузки
+    // Поверхностные нагрузки, перенесённые из CFD/LBM (F_узел в СИ, длина = 3*nodeCount)
+    std::vector<double>        cfdNodalForces;
+    bool                       cfdLoadsApplied = false;
+    double                     cfdLoadTotalN   = 0.0;
     StudyMeshParams            mesh;
     StudySolverSettings        solver;
     StudyResults               results;
@@ -571,7 +588,9 @@ inline std::vector<StudyIssue> studyValidate(const StudyProject& pr) {
     if (!pr.geometryLoaded)
         add(StudyNodeState::Error, "Геометрия", "модель не загружена: откройте STL-файл");
 
-    if (pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::SteadyThermal) {
+    if (pr.analysis == StudyAnalysis::LinearStatic ||
+        pr.analysis == StudyAnalysis::SteadyThermal ||
+        pr.analysis == StudyAnalysis::Modal) {
         // материал
         if (pr.materials.empty())
             add(StudyNodeState::Error, "Материалы", "нет ни одного материала");
@@ -580,7 +599,11 @@ inline std::vector<StudyIssue> studyValidate(const StudyProject& pr) {
             const StudyMaterial& m = pr.material();
             if (!m.valid(why, sizeof(why)))
                 add(StudyNodeState::Error, "Материалы", std::string("материал «") + m.name + "»: " + why);
-            if (pr.analysis == StudyAnalysis::LinearStatic && m.poisson > 0.45)
+            if (pr.analysis == StudyAnalysis::Modal && m.density <= 0.0)
+                add(StudyNodeState::Error, "Материалы",
+                    "для модального анализа плотность материала должна быть > 0");
+            if ((pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::Modal) &&
+                m.poisson > 0.45)
                 add(StudyNodeState::Warning, "Материалы",
                     "коэффициент Пуассона 0.45 и выше: Q1-гексаэдры при почти несжимаемом "
                     "материале дают завышенную жёсткость (locking). Результат qualitatively верен, "
@@ -596,13 +619,15 @@ inline std::vector<StudyIssue> studyValidate(const StudyProject& pr) {
             add(StudyNodeState::Warning, "Сетка",
                 "разрешение выше 64: время решения и память растут как N^3, сходимость "
                 "диагонального предусловливания замедляется");
-        if (pr.mesh.resolution < 12 && pr.analysis == StudyAnalysis::LinearStatic)
+        if (pr.mesh.resolution < 12 &&
+            (pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::Modal))
             add(StudyNodeState::Warning, "Сетка",
                 "грубая сетка (меньше 12 ячеек): для изгибных задач Q1-элементы дают "
                 "заниженные перемещения. Проверьте сходимость по сетке.");
 
         // условия
         int nFixed = 0, nDisp = 0, nTemp = 0, nFluxLike = 0, nForceLike = 0;
+        if (pr.cfdLoadsApplied && !pr.cfdNodalForces.empty()) nForceLike++;
         for (const StudyLoad& l : pr.loads) {
             if (!l.enabled) continue;
             if (l.region.degenerate()) {
@@ -610,7 +635,7 @@ inline std::vector<StudyIssue> studyValidate(const StudyProject& pr) {
                 continue;
             }
             if (studyBCIsStructural(l.kind)) {
-                if (pr.analysis != StudyAnalysis::LinearStatic) {
+                if (pr.analysis != StudyAnalysis::LinearStatic && pr.analysis != StudyAnalysis::Modal) {
                     add(StudyNodeState::Warning, "Нагрузки",
                         "условие «" + l.name + "» относится к прочностному анализу и не действует "
                         "в режиме «" + studyAnalysisName(pr.analysis) + "»");
@@ -629,17 +654,19 @@ inline std::vector<StudyIssue> studyValidate(const StudyProject& pr) {
                 else nFluxLike++;
             }
         }
-        if (pr.analysis == StudyAnalysis::LinearStatic) {
+        if (pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::Modal) {
             if (nFixed == 0 && nDisp == 0)
                 add(StudyNodeState::Error, "Закрепления",
                     "тело не закреплено: матрица жёсткости сингулярна, решение не существует. "
                     "Добавьте защемление или заданное перемещение.");
-            if (nForceLike == 0 && nDisp == 0)
-                add(StudyNodeState::Warning, "Нагрузки",
-                    "нет ни одной нагрузки: перемещения будут нулевыми");
-            if (nFixed > 0 && nForceLike == 0 && nDisp == 0)
-                add(StudyNodeState::Warning, "Нагрузки",
-                    "закрепление есть, а нагрузки нет — проверьте, что условие включено");
+            if (pr.analysis == StudyAnalysis::LinearStatic) {
+                if (nForceLike == 0 && nDisp == 0)
+                    add(StudyNodeState::Warning, "Нагрузки",
+                        "нет ни одной нагрузки: перемещения будут нулевыми");
+                if (nFixed > 0 && nForceLike == 0 && nDisp == 0)
+                    add(StudyNodeState::Warning, "Нагрузки",
+                        "закрепление есть, а нагрузки нет — проверьте, что условие включено");
+            }
         }
         if (pr.analysis == StudyAnalysis::SteadyThermal) {
             if (nTemp == 0)

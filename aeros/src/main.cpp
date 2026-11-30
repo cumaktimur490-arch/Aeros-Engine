@@ -1241,10 +1241,14 @@ int main(int argc, char** argv) {
     std::string modelPath = "";
     for (int i=1; i<argc; ++i) {
         std::string arg = argv[i];
-        if (arg.size() > 4 && (arg.substr(arg.size()-4) == ".stl" || arg.substr(arg.size()-4) == ".STL")) {
-            modelPath = arg;
-            std::cout << "[Main] Model from CLI: " << modelPath << std::endl;
-            break;
+        if (arg.size() > 4) {
+            std::string ext = arg.substr(arg.size() - 4);
+            for (char& ch : ext) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+            if (ext == ".stl" || ext == ".obj" || ext == ".ply") {
+                modelPath = arg;
+                std::cout << "[Main] Model from CLI: " << modelPath << std::endl;
+                break;
+            }
         }
     }
     // v1.35.1 — ПРИ ЗАПУСКЕ БОЛЬШЕ НЕ ОТКРЫВАЕТСЯ СВОЙ ДИАЛОГ ВЫБОРА STL.
@@ -2111,6 +2115,11 @@ int main(int argc, char** argv) {
                 }
                 // Present real frame
                 presentRealFrame(display_w, display_h);
+                if (aeroCleanScreenshotRequested) {
+                    aeroCleanScreenshotRequested = false;
+                    std::string fname = generateTimestampFilename("screenshot_3d", ".bmp");
+                    if (saveScreenshotBMP(fname)) aeroLastScreenshotPath = fname;
+                }
                 if (drawData) ImGui_ImplOpenGL3_RenderDrawData(drawData);
                 glfwSwapBuffers(window);
                 glfwPollEvents();
@@ -2119,7 +2128,17 @@ int main(int argc, char** argv) {
                 updateFGHistory(view, projection, cameraPos);
                 fgEffectiveFPS = (deltaTime>1e-6f) ? (1.0f/deltaTime)*mult : 0.0f;
             } else {
-                // No FG — normal UI + swap
+                // No FG — clean 3D shot before UI draw, then normal UI + swap
+                if (aeroCleanScreenshotRequested) {
+                    aeroCleanScreenshotRequested = false;
+                    if (!vulkanMode) {
+                        std::string fname = generateTimestampFilename("screenshot_3d", ".bmp");
+                        if (saveScreenshotBMP(fname)) {
+                            aeroLastScreenshotPath = fname;
+                            DBG_INFO("чистый 3D-скриншот сохранён: %s", fname.c_str());
+                        }
+                    }
+                }
                 ImGui::Render();
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
                 glfwSwapBuffers(window);

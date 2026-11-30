@@ -36,6 +36,16 @@ struct EngineInfoSnapshot {
     int vertexCount = 0;
 };
 
+struct ProbeSample {
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float speed = 0.0f;
+    float pressurePa = 0.0f;
+    float cp = 0.0f;
+    float vorticity = 0.0f;
+    float mach = 0.0f;
+    bool solid = false;
+};
+
 // Engine bridge callbacks (decoupled from globals/ImGui/OpenGL)
 struct LuaEngineBridge {
     std::function<bool(const std::string& key, SettingDesc& out)> findSetting;
@@ -43,6 +53,7 @@ struct LuaEngineBridge {
     std::function<void(std::vector<SettingDesc>& out)> listSettings;
     std::function<void(const std::string& action)> runAction;
     std::function<EngineInfoSnapshot()> getInfo;
+    std::function<ProbeSample(float x, float y, float z)> probePoint;
     std::function<void(const std::string& msg)> logInfo;
 };
 
@@ -68,6 +79,13 @@ struct LuaUIBackend {
     virtual void endMenu() = 0;
     virtual bool menuItem(const char* label, const char* shortcut, bool selected, bool enabled) = 0;
     virtual void setTooltip(const char* s) = 0;
+    virtual void plotLines(const char* label, const float* values, int count, float height) = 0;
+    virtual bool beginTable(const char* id, int columns, bool border) = 0;
+    virtual void tableSetupColumn(const char* label, float width) = 0;
+    virtual void tableHeadersRow() = 0;
+    virtual void tableNextRow() = 0;
+    virtual bool tableNextColumn() = 0;
+    virtual void endTable() = 0;
 };
 
 class StandaloneLuaUIBackend : public LuaUIBackend {
@@ -105,6 +123,19 @@ public:
         return ctx_.menuItem(label, shortcut, selected, enabled);
     }
     void setTooltip(const char* s) override { ctx_.setTooltip("%s", s); }
+    void plotLines(const char* label, const float* values, int count, float height) override {
+        ctx_.plotLines(label, values, count, 0.0f, 0.0f, height);
+    }
+    bool beginTable(const char* id, int columns, bool border) override {
+        return ctx_.beginTable(id, columns, border);
+    }
+    void tableSetupColumn(const char* label, float width) override {
+        ctx_.tableSetupColumn(label, width);
+    }
+    void tableHeadersRow() override { ctx_.tableHeadersRow(); }
+    void tableNextRow() override { ctx_.tableNextRow(); }
+    bool tableNextColumn() override { return ctx_.tableNextColumn(); }
+    void endTable() override { ctx_.endTable(); }
 
 private:
     Context& ctx_;
@@ -126,6 +157,12 @@ public:
     bool loadString(const std::string& code, const std::string& chunkName = "user_menu.lua");
     bool reload();
     void shutdown();
+
+    // Check file mtime periodically and auto-reload on disk edits (every ~0.5 s).
+    // Returns true if a reload occurred.
+    bool pollAutoReload(double nowSec, bool* outReloadOk = nullptr);
+    void setAutoReloadEnabled(bool enabled) { autoReload_ = enabled; }
+    bool autoReloadEnabled() const { return autoReload_; }
 
     // Invoke optional global Lua callbacks safely via lua_pcall:
     //   on_draw_menu()   — inside top menu bar ("Scripts (Lua)" or custom menus)
@@ -151,6 +188,9 @@ private:
     std::string scriptCode_;
     std::string lastError_;
     int reloadCount_ = 0;
+    bool autoReload_ = true;
+    double lastPollTime_ = -1.0;
+    long long lastFileMtimeNs_ = 0;
 
     bool initVM();
     bool callGlobalVoidFn(const char* fnName);

@@ -1975,11 +1975,11 @@ std::string openFileDialogNative() {
         std::string s;
         VkDialogStatus st = runDialogCapture({
             "zenity", "--file-selection",
-            "--file-filter=STL files | *.stl *.STL",
-            "--title=Открыть модель STL"}, s);
+            "--file-filter=3D Models | *.stl *.STL *.obj *.OBJ *.ply *.PLY",
+            "--title=Открыть 3D модель"}, s);
         if (st == VkDialogStatus::Ok) return s;
         if (st == VkDialogStatus::Cancelled) return "";
-        st = runDialogCapture({"kdialog", "--getopenfilename", ".", "*.stl | STL Models"}, s);
+        st = runDialogCapture({"kdialog", "--getopenfilename", ".", "*.stl *.obj *.ply | 3D Models"}, s);
         if (st == VkDialogStatus::Ok) return s;
         if (st == VkDialogStatus::Cancelled) return "";
     }

@@ -73,11 +73,18 @@ struct LBMParams {
     // включаются флагманским пресетом (lbmApplyFlagshipPreset).
     int  rampSteps  = 0;
     bool autoWarmup = false;
+
+    // v1.46.0 — Авто-стоп LBM по стабилизации Cd (|dCd| < autoStopCdTol)
+    bool  autoStopOnCd     = false;
+    float autoStopCdTol    = 5e-4f;
+    int   autoStopCdWindow = 25;
 };
 
 extern LBMParams lbmParams;
 extern bool lbmInitialized;
 extern bool lbmConverged;
+extern bool lbmCdConverged;
+extern float lbmCdLastDelta;
 extern int lbmCurrentStep;
 extern float lbmAvgRho;
 extern float lbmAvgKineticEnergy;
@@ -183,6 +190,7 @@ long long lbmFluidCellCount();
 float lbmGetResidualRho();
 float lbmGetResidualU();
 bool lbmVerifyMRTOrthogonality();
+bool lbmEvaluateAutoStopCd();
 
 // v1.29.0 — сколько ФИЗИЧЕСКИХ секунд занимает один шаг решётки LBM.
 // В решёточных единицах c = Δx/Δt = 1, поэтому Δt = Δx_физ / velScale, где

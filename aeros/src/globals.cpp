@@ -193,6 +193,7 @@ int aeroScreenshotFormat = 0;
 bool aeroShowMemoryUsage = false;
 
 bool aeroScreenshotRequested = false;
+bool aeroCleanScreenshotRequested = false;
 bool aeroCSVExportRequested = false;
 std::string aeroLastScreenshotPath = "";
 std::string aeroLastCSVPath = "";

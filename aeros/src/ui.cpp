@@ -48,6 +48,7 @@
 #include "interesting.h"
 #include "lite_config.h"
 #include "aeros_ui/aeros_ui_lua.h"
+#include "vtk_export.h"
 
 // =====================================================
 // v1.26.0 — «Режим вычислений»: таймлапс физики.
@@ -119,6 +120,23 @@ public:
     void setTooltip(const char* s) override {
         if (ImGui::IsItemHovered() && s) ImGui::SetTooltip("%s", s);
     }
+    void plotLines(const char* label, const float* values, int count, float height) override {
+        if (values && count > 0) {
+            ImGui::PlotLines(label ? label : "##plot", values, count, 0, nullptr,
+                             FLT_MAX, FLT_MAX, ImVec2(-1.0f, height > 10.0f ? height : 60.0f));
+        }
+    }
+    bool beginTable(const char* id, int columns, bool border) override {
+        ImGuiTableFlags fl = ImGuiTableFlags_RowBg | (border ? ImGuiTableFlags_Borders : 0);
+        return ImGui::BeginTable(id ? id : "##luatbl", columns > 0 ? columns : 1, fl);
+    }
+    void tableSetupColumn(const char* label, float width) override {
+        ImGui::TableSetupColumn(label ? label : "", width > 0.0f ? ImGuiTableColumnFlags_WidthFixed : 0, width);
+    }
+    void tableHeadersRow() override { ImGui::TableHeadersRow(); }
+    void tableNextRow() override { ImGui::TableNextRow(); }
+    bool tableNextColumn() override { return ImGui::TableNextColumn(); }
+    void endTable() override { ImGui::EndTable(); }
 };
 
 static const char* kEmbeddedFallbackLuaMenu = R"LUA(
@@ -287,6 +305,25 @@ void ensureLuaUiInitialized() {
         inf.modelLoaded = !g_vertices.empty();
         inf.vertexCount = modelVertexCount;
         return inf;
+    };
+    br.probePoint = [](float x, float y, float z) -> aerosui::ProbeSample {
+        aerosui::ProbeSample s{};
+        const glm::vec3 pos(x, y, z);
+        const glm::vec3 v = computeVelocityFieldCPU(pos, flowParams);
+        s.vx = v.x; s.vy = v.y; s.vz = v.z;
+        s.speed = glm::length(v);
+        s.solid = (lbmParams.enabled && lbmInitialized && isLBMSolidWorld(pos));
+        const float q = 0.5f * airDensity * flowSpeed * flowSpeed;
+        if (lbmParams.enabled && lbmInitialized) {
+            s.pressurePa = getLBMPressureWorld(pos);
+            s.vorticity = getLBMVorticityWorld(pos);
+        } else {
+            const float uInf2 = flowSpeed * flowSpeed;
+            s.pressurePa = 0.5f * airDensity * (uInf2 - s.speed * s.speed);
+        }
+        s.cp = (q > 1e-6f) ? (s.pressurePa / q) : 0.0f;
+        s.mach = (speedOfSound > 1.0f) ? (s.speed / speedOfSound) : 0.0f;
+        return s;
     };
     br.logInfo = [](const std::string& msg) {
         debugLogAction("LuaUI", "%s", msg.c_str());
@@ -1059,12 +1096,29 @@ if (aeroStartScreen) {
     }
 } else {
     ensureLuaUiInitialized();
+    {
+        bool ok = false;
+        if (luaUiEngine().pollAutoReload(ImGui::GetTime(), &ok)) {
+            debugLogAction("LuaUI", ok ? "auto-reloaded %s" : "auto-reload error: %s",
+                           ok ? luaUiEngine().scriptPath().c_str()
+                              : luaUiEngine().lastError().c_str());
+        }
+    }
     caeHandleShortcuts(uiSt);                   // Ctrl+M, Ctrl+1/2/3, Ctrl+Enter
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F9, false)) {
         reloadLuaUiScript();
     }
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
         if (startscreen::perform(startscreen::Action::OpenModel, uiSt)) aeroStartScreen = false;
+    }
+    if (!ImGui::GetIO().WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Keypad1, false)) aeroui::applyCameraPreset(4); // Front (+Z)
+        if (ImGui::IsKeyPressed(ImGuiKey_Keypad3, false)) aeroui::applyCameraPreset(0); // Side (+X)
+        if (ImGui::IsKeyPressed(ImGuiKey_Keypad7, false)) aeroui::applyCameraPreset(2); // Top (+Y)
+        if (ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) aeroui::applyCameraPreset(5); // Iso
+    }
+    if (ImGui::GetIO().KeyCtrl && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        aeroCleanScreenshotRequested = true;
     }
 }
 // v1.35.0 — автосохранение исследования (раз в 5 минут, только если есть
@@ -1182,9 +1236,7 @@ if (!g_vertices.empty()) {
             debugLogAction("модель", "единицы модели: %s", unitNames[units]);
             // Перечитываем STL с новым масштабом. Демо-тела заданы в метрах —
             // для них единицы не применяются (loadDemoBody передаёт масштаб 1).
-            if (aeroModelPath.size() > 4 &&
-                (aeroModelPath.rfind(".stl") == aeroModelPath.size() - 4 ||
-                 aeroModelPath.rfind(".STL") == aeroModelPath.size() - 4)) {
+            if (dropfiles::classify(aeroModelPath) == dropfiles::Kind::Model) {
                 if (loadModel(aeroModelPath)) {
                     caeSyncGeometry();
                 } else {
@@ -2305,6 +2357,11 @@ if (uiSelectedLeaf == 26 && ImGui::CollapsingHeader(_TR("User Menu & Presets (Lu
     if (ImGui::Button(_TR("Load Embedded Default", "Встроенный шаблон"))) {
         eng.loadString(kEmbeddedFallbackLuaMenu, "embedded_user_menu.lua");
     }
+    ImGui::SameLine();
+    bool autoRel = eng.autoReloadEnabled();
+    if (ImGui::Checkbox(_TR("Auto-reload", "Авто-перезагрузка"), &autoRel)) {
+        eng.setAutoReloadEnabled(autoRel);
+    }
     ImGui::Separator();
     if (eng.hasError()) {
         ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "%s: %s",
@@ -2427,6 +2484,58 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
         aeroSliceAlpha = 0.78f;
         aeroSliceAutoRange = true;
     }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Plot Over Line (CFD Profile)", "Профиль по линии (Plot-Over-Line)"));
+    static glm::vec3 s_lineP0(-1.0f, 0.0f, 0.0f);
+    static glm::vec3 s_lineP1(1.0f, 0.0f, 0.0f);
+    static bool s_lineInit = false;
+    static int s_lineCount = 64;
+    static std::vector<CfdLineSample> s_lineSamples;
+    static std::string s_lineExportMsg;
+    if (!s_lineInit && maxDim > 0.01f) {
+        s_lineP0 = center + glm::vec3(-maxDim * 0.9f, 0.0f, 0.0f);
+        s_lineP1 = center + glm::vec3( maxDim * 1.2f, 0.0f, 0.0f);
+        s_lineInit = true;
+    }
+    ImGui::DragFloat3(_TR("Line Start P0", "Начало линии P0"), &s_lineP0.x, 0.05f);
+    ImGui::DragFloat3(_TR("Line End P1", "Конец линии P1"), &s_lineP1.x, 0.05f);
+    ImGui::SliderInt(_TR("Line Samples", "Точек на линии"), &s_lineCount, 8, 256);
+    if (ImGui::Button(_TR("Sample Line", "Снять профиль"))) {
+        s_lineSamples = sampleCfdLine(s_lineP0, s_lineP1, s_lineCount);
+        s_lineExportMsg.clear();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Fit Along Flow", "По потоку"))) {
+        s_lineP0 = center + glm::vec3(-maxDim * 1.0f, 0.0f, 0.0f);
+        s_lineP1 = center + glm::vec3( maxDim * 1.5f, 0.0f, 0.0f);
+        s_lineSamples = sampleCfdLine(s_lineP0, s_lineP1, s_lineCount);
+        s_lineExportMsg.clear();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Export Line CSV", "Экспорт CSV линии")) && !s_lineSamples.empty()) {
+        if (exportCfdLineCSV("aeros_line_profile.csv", s_lineSamples)) {
+            s_lineExportMsg = "aeros_line_profile.csv";
+        }
+    }
+    if (!s_lineExportMsg.empty()) {
+        ImGui::TextDisabled("%s: %s", _TR("Saved", "Сохранено"), s_lineExportMsg.c_str());
+    }
+    if (!s_lineSamples.empty()) {
+        std::vector<float> uVals(s_lineSamples.size()), pVals(s_lineSamples.size());
+        float uMax = 0.0f, pMin = s_lineSamples[0].p, pMax = s_lineSamples[0].p;
+        for (size_t i = 0; i < s_lineSamples.size(); ++i) {
+            uVals[i] = s_lineSamples[i].uMag;
+            pVals[i] = s_lineSamples[i].p;
+            if (uVals[i] > uMax) uMax = uVals[i];
+            if (pVals[i] < pMin) pMin = pVals[i];
+            if (pVals[i] > pMax) pMax = pVals[i];
+        }
+        ImGui::PlotLines(_TR("|V| (m/s)", "|V| (м/с)"), uVals.data(), (int)uVals.size(),
+                         0, nullptr, 0.0f, std::max(0.1f, uMax * 1.05f), ImVec2(0, 64));
+        ImGui::PlotLines(_TR("Pressure (Pa)", "Давление (Па)"), pVals.data(), (int)pVals.size(),
+                         0, nullptr, pMin - 0.1f, pMax + 0.1f, ImVec2(0, 64));
+    }
 }
 
 if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces v1.19.0 Realistic+", "Давление и Силы v1.19.0 Реалистично+"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2446,6 +2555,60 @@ if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces v1.19
     if (lbmInitialized) {
         ImGui::Text("LBM %s: [%.2f, %.2f] | TKE avg %.4f", _TR("Pressure", "Давление"),
                     lbmPressureMin, lbmPressureMax, lbmTKE);
+    }
+    ImGui::Separator();
+    // v1.46.0 — A/B сравнение прогонов (Run A vs Run B)
+    struct AeroRunSnapshot {
+        bool valid = false;
+        char label[64] = "";
+        float cd = 0.0f, cl = 0.0f, ld = 0.0f, re = 0.0f, speed = 0.0f, dragN = 0.0f, liftN = 0.0f;
+    };
+    static AeroRunSnapshot s_runA, s_runB;
+    if (ImGui::Button(_TR("Save Run A", "Снимок A"))) {
+        s_runA.valid = true;
+        std::snprintf(s_runA.label, sizeof(s_runA.label), "V=%.1f (%s)", flowSpeed, lbmInitialized ? "LBM" : "Aero");
+        s_runA.cd = Cd; s_runA.cl = Cl; s_runA.ld = liftToDragRatio;
+        s_runA.re = aeroReNumber; s_runA.speed = flowSpeed;
+        s_runA.dragN = dragMagnitude; s_runA.liftN = liftMagnitude;
+        debugLogAction("A/B", "сохранён снимок A: Cd=%.4f Cl=%.4f", Cd, Cl);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Save Run B", "Снимок B"))) {
+        s_runB.valid = true;
+        std::snprintf(s_runB.label, sizeof(s_runB.label), "V=%.1f (%s)", flowSpeed, lbmInitialized ? "LBM" : "Aero");
+        s_runB.cd = Cd; s_runB.cl = Cl; s_runB.ld = liftToDragRatio;
+        s_runB.re = aeroReNumber; s_runB.speed = flowSpeed;
+        s_runB.dragN = dragMagnitude; s_runB.liftN = liftMagnitude;
+        debugLogAction("A/B", "сохранён снимок B: Cd=%.4f Cl=%.4f", Cd, Cl);
+    }
+    if (s_runA.valid || s_runB.valid) {
+        ImGui::SameLine();
+        if (ImGui::Button(_TR("Clear A/B", "Сброс A/B"))) { s_runA.valid = false; s_runB.valid = false; }
+        if (ImGui::BeginTable("##abCompare", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+            ImGui::TableSetupColumn(_TR("Metric", "Параметр"));
+            ImGui::TableSetupColumn("A");
+            ImGui::TableSetupColumn("B");
+            ImGui::TableSetupColumn("B - A");
+            ImGui::TableHeadersRow();
+            auto abRow = [&](const char* name, float a, float b, bool va, bool vb) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(name);
+                ImGui::TableSetColumnIndex(1); if (va) ImGui::Text("%.4f", a); else ImGui::TextDisabled("-");
+                ImGui::TableSetColumnIndex(2); if (vb) ImGui::Text("%.4f", b); else ImGui::TextDisabled("-");
+                ImGui::TableSetColumnIndex(3);
+                if (va && vb) {
+                    const float d = b - a;
+                    const float pct = (std::fabs(a) > 1e-6f) ? (d / std::fabs(a) * 100.0f) : 0.0f;
+                    ImGui::Text("%+.4f (%+.1f%%)", d, pct);
+                } else ImGui::TextDisabled("-");
+            };
+            abRow("Cd", s_runA.cd, s_runB.cd, s_runA.valid, s_runB.valid);
+            abRow("Cl", s_runA.cl, s_runB.cl, s_runA.valid, s_runB.valid);
+            abRow("L/D", s_runA.ld, s_runB.ld, s_runA.valid, s_runB.valid);
+            abRow("Drag (N)", s_runA.dragN, s_runB.dragN, s_runA.valid, s_runB.valid);
+            abRow("Lift (N)", s_runA.liftN, s_runB.liftN, s_runA.valid, s_runB.valid);
+            ImGui::EndTable();
+        }
     }
     ImGui::Separator();
     if (ImGui::Button(_TR("Export Forces CSV (F6)", "Экспорт сил в CSV (F6)"))) {
@@ -2563,6 +2726,56 @@ if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Display v1.19.0", "От
     ImGui::ColorEdit3(_TR("Background", "Фон"), &bgColor[0]);
     ImGui::ColorEdit3(_TR("Model Color", "Цвет модели"), &modelColor[0]);
     ImGui::Checkbox(_TR("Save Settings on Exit", "Сохранять настройки при выходе"), &aeroSaveSettings);
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Model Transform & Ground", "Трансформация модели и земля"));
+    static glm::vec3 s_trShift(0.0f);
+    static glm::vec3 s_trRotDeg(0.0f);
+    static float s_trScale = 1.0f;
+    static bool s_trGround = true;
+    ImGui::DragFloat3(_TR("Translate (m)", "Сдвиг (м)"), &s_trShift.x, 0.05f);
+    ImGui::DragFloat3(_TR("Rotate (deg)", "Поворот (град)"), &s_trRotDeg.x, 1.0f, -180.0f, 180.0f);
+    ImGui::DragFloat(_TR("Scale", "Масштаб"), &s_trScale, 0.02f, 0.01f, 100.0f, "%.3f");
+    ImGui::Checkbox(_TR("Place on Ground (minY = 0)", "Поставить на землю (minY = 0)"), &s_trGround);
+    if (ImGui::Button(_TR("Apply Transform", "Применить трансформацию"))) {
+        if (transformActiveModel(s_trShift, s_trRotDeg, s_trScale, s_trGround)) {
+            s_trShift = glm::vec3(0.0f);
+            s_trRotDeg = glm::vec3(0.0f);
+            s_trScale = 1.0f;
+            caeSyncGeometry();
+            debugLogAction("модель", "трансформация применена");
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Drop to Ground", "Опустить на землю"))) {
+        if (transformActiveModel(glm::vec3(0.0f), glm::vec3(0.0f), 1.0f, true)) {
+            caeSyncGeometry();
+            debugLogAction("модель", "опущена на землю minY=0");
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Camera Presets & Bookmarks (Num1/3/7)", "Ракурсы и закладки камеры (Num1/3/7)"));
+    if (ImGui::SmallButton(_TR("Front (Num1)", "Спереди (Num1)"))) aeroui::applyCameraPreset(4);
+    ImGui::SameLine(); if (ImGui::SmallButton(_TR("Side (Num3)", "Сбоку (Num3)"))) aeroui::applyCameraPreset(0);
+    ImGui::SameLine(); if (ImGui::SmallButton(_TR("Top (Num7)", "Сверху (Num7)"))) aeroui::applyCameraPreset(2);
+    ImGui::SameLine(); if (ImGui::SmallButton(_TR("Iso (Num0)", "Изо (Num0)"))) aeroui::applyCameraPreset(5);
+    ImGui::SameLine(); if (ImGui::SmallButton(_TR("Fit", "Вписать"))) aeroui::applyCameraPreset(6);
+
+    for (int b = 0; b < 4; ++b) {
+        char lbl[24];
+        std::snprintf(lbl, sizeof(lbl), "S%d", b + 1);
+        if (b > 0) ImGui::SameLine();
+        if (ImGui::SmallButton(lbl)) aeroui::saveCameraBookmark(b);
+        ImGui::SameLine();
+        std::snprintf(lbl, sizeof(lbl), aeroui::g_cameraBookmarks[b].valid ? "Cam%d*" : "Cam%d", b + 1);
+        ImGui::BeginDisabled(!aeroui::g_cameraBookmarks[b].valid);
+        if (ImGui::SmallButton(lbl)) aeroui::loadCameraBookmark(b);
+        ImGui::EndDisabled();
+    }
+    if (ImGui::Button(_TR("Clean 3D Shot (No UI, Ctrl+Shift+S)", "Чистый 3D-снимок (без UI, Ctrl+Shift+S)"))) {
+        aeroCleanScreenshotRequested = true;
+    }
+
     ImGui::Separator();
     // Language selector duplicate in Display for convenience
     int langIdx = (int)currentLanguage;
@@ -2725,6 +2938,26 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
                                     "Вторая частота из «магического» параметра 3/16.\n"
                                     "Измерено на Пуазейле: L2 0.071 % против 0.163 % у BGK."));
     ImGui::SliderFloat(_TR("Inlet Turbulence", "Турбулентность на входе"), &lbmParams.inletTurbulence, 0.0f, 0.1f, "%.3f");
+    {
+        const bool gpuReady = (cudaLbmAvailable() != 0);
+        if (!gpuReady) ImGui::BeginDisabled(true);
+        if (ImGui::Checkbox(_TR("Use CUDA GPU (LBM D3Q19)", "Использовать CUDA GPU (LBM D3Q19)"), &lbmParams.useGPU)) {
+            if (lbmInitialized) resetLBM();
+        }
+        if (!gpuReady) {
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", _TR("CUDA GPU is unavailable in this environment — running on CPU",
+                                            "CUDA GPU недоступна в этой среде — расчёт идёт на CPU"));
+        }
+    }
+    ImGui::Checkbox(_TR("Auto-stop on Cd convergence", "Авто-стоп при сходимости Cd"), &lbmParams.autoStopOnCd);
+    if (lbmParams.autoStopOnCd) {
+        ImGui::InputFloat(_TR("|dCd| tolerance", "Порог |dCd|"), &lbmParams.autoStopCdTol, 0.0f, 0.0f, "%.1e");
+        ImGui::SliderInt(_TR("Stable ticks", "Окно (шагов)"), &lbmParams.autoStopCdWindow, 5, 100);
+        ImGui::TextDisabled("|dCd| = %.2e (%s)", lbmCdLastDelta,
+                            lbmCdConverged ? _TR("stopped", "остановлен") : _TR("monitoring", "контроль"));
+    }
     ImGui::Checkbox(_TR("Ground (for cars)", "Земля (для авто)"), &lbmParams.useGround);
     if (lbmParams.useGround) ImGui::SliderFloat(_TR("Ground Height##lbm", "Высота земли##lbm"), &lbmParams.groundHeight, -2.0f, 2.0f, "%.2f");
     ImGui::Separator();
@@ -2997,9 +3230,35 @@ if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute & Export v1.19.
         debugLogAction("кнопка", "скриншот BMP (запрошен)");
     }
     ImGui::SameLine();
+    if (ImGui::Button(_TR("Clean 3D Shot", "Чистый 3D-кадр"))) {
+        aeroCleanScreenshotRequested = true;
+        debugLogAction("кнопка", "чистый 3D-скриншот без UI (запрошен)");
+    }
+    ImGui::SameLine();
     if (ImGui::Button(_TR("Export CSV (F6)", "Экспорт CSV (F6)"))) {
         aeroCSVExportRequested = true;
         debugLogAction("кнопка", "экспорт сил в CSV (запрошен)");
+    }
+    static std::string s_vtkExportMsg;
+    if (ImGui::Button(_TR("Export VTK Field (.vti)", "Экспорт поля VTK (.vti)"))) {
+        if (exportLbmVti("aeros_field.vti")) {
+            s_vtkExportMsg = "aeros_field.vti";
+            debugLogAction("экспорт", "сохранён aeros_field.vti");
+        } else {
+            s_vtkExportMsg = "LBM not initialized";
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Export VTK Surface (.vtp)", "Экспорт поверхности VTK (.vtp)"))) {
+        if (exportSurfaceVtp("aeros_surface.vtp")) {
+            s_vtkExportMsg = "aeros_surface.vtp";
+            debugLogAction("экспорт", "сохранён aeros_surface.vtp");
+        } else {
+            s_vtkExportMsg = "Empty surface mesh";
+        }
+    }
+    if (!s_vtkExportMsg.empty()) {
+        ImGui::TextDisabled("VTK: %s", s_vtkExportMsg.c_str());
     }
     if (ImGui::Button(_TR("Save Settings", "Сохранить настройки"))) {
         bool settingsSaved = saveSettings("aeros_settings.ini");

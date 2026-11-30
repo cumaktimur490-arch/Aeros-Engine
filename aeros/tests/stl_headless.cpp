@@ -232,6 +232,74 @@ int main() {
         check(det.format == stlformat::Format::Unknown, "пустой буфер безопасен");
     }
 
-    std::printf("\n=== STL: проверок %d, ошибок %d ===\n", g_checks, g_failed);
+    // ---------- 10. Импорт .OBJ (квады, отрицательные индексы, ремонт нормалей) ----------
+    std::printf("\n--- импорт .OBJ ---\n");
+    {
+        const std::string obj =
+            "# simple cube quad\n"
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 1 1 0\n"
+            "v 0 1 0\n"
+            "f 1 2 3 4\n"
+            "f -4 -3 -2\n"
+            "f 1 1 2\n"; // degenerate skipped
+        std::vector<float> v, n;
+        const std::string path = writeTemp("quad.obj", obj);
+        check(loadMeshAuto(path, v, n), ".obj загружен через loadMeshAuto");
+        check(v.size() == 3 * 9, "квад (2) + треугольник (1), вырожденный отброшен = 3 треуг.");
+        bool normUnit = (n.size() == v.size());
+        for (size_t i = 0; i + 2 < n.size(); i += 3) {
+            const float nl = std::sqrt(n[i]*n[i] + n[i+1]*n[i+1] + n[i+2]*n[i+2]);
+            if (std::fabs(nl - 1.0f) > 1e-4f) { normUnit = false; break; }
+        }
+        check(normUnit, "авторемонт нормалей в .obj даёт единичные нормали");
+    }
+
+    // ---------- 11. Импорт .PLY (ASCII + binary_little_endian) ----------
+    std::printf("\n--- импорт .PLY (ASCII + binary LE) ---\n");
+    {
+        const std::string plyAscii =
+            "ply\n"
+            "format ascii 1.0\n"
+            "element vertex 4\n"
+            "property float x\n"
+            "property float y\n"
+            "property float z\n"
+            "property uchar red\n"
+            "element face 1\n"
+            "property list uchar int vertex_indices\n"
+            "end_header\n"
+            "0 0 0 255\n"
+            "1 0 0 255\n"
+            "1 1 0 255\n"
+            "0 1 0 255\n"
+            "4 0 1 2 3\n";
+        std::vector<float> v, n;
+        check(loadMeshAuto(writeTemp("quad_ascii.ply", plyAscii), v, n), "ASCII .ply загружен");
+        check(v.size() == 2 * 9 && n.size() == 2 * 9, "ASCII .ply квад триангулирован в 2 треуг.");
+    }
+    {
+        const std::string hdr =
+            "ply\n"
+            "format binary_little_endian 1.0\n"
+            "element vertex 3\n"
+            "property float x\n"
+            "property float y\n"
+            "property float z\n"
+            "element face 1\n"
+            "property list uchar int vertex_indices\n"
+            "end_header\n";
+        std::vector<unsigned char> d(hdr.begin(), hdr.end());
+        const float pts[9] = {0.0f, 0.0f, 0.0f,  2.0f, 0.0f, 0.0f,  0.0f, 3.0f, 0.0f};
+        for (float f : pts) putFloat(d, f);
+        d.push_back(3);
+        putU32(d, 0); putU32(d, 1); putU32(d, 2);
+        std::vector<float> v, n;
+        check(loadMeshAuto(writeTemp("tri_bin.ply", d), v, n), "binary LE .ply загружен");
+        check(v.size() == 9 && std::fabs(n[2] - 1.0f) < 1e-4f, "binary LE .ply нормаль +Z");
+    }
+
+    std::printf("\n=== STL/OBJ/PLY: проверок %d, ошибок %d ===\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

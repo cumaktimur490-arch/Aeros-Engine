@@ -10,8 +10,10 @@ extern "C" {
 #include "../../../libs/lua/lualib.h"
 }
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -26,8 +28,16 @@ static LuaUIEngine* getEngine(lua_State* L) {
     return eng;
 }
 
+static long long queryFileMtimeNs(const std::string& path) {
+    if (path.empty()) return 0;
+    std::error_code ec;
+    auto ft = std::filesystem::last_write_time(path, ec);
+    if (ec) return 0;
+    return static_cast<long long>(ft.time_since_epoch().count());
+}
+
 // ============================================================================
-// aeros.* API (sandboxed access to settingsRegistry, actions, info, log)
+// aeros.* API (sandboxed access to settingsRegistry, actions, info, probe, log)
 // ============================================================================
 static int l_aeros_get(lua_State* L) {
     auto* eng = getEngine(L);
@@ -114,6 +124,26 @@ static int l_aeros_info(lua_State* L) {
     lua_pushnumber(L, info.fps);             lua_setfield(L, -2, "fps");
     lua_pushboolean(L, info.modelLoaded);    lua_setfield(L, -2, "model_loaded");
     lua_pushinteger(L, info.vertexCount);    lua_setfield(L, -2, "vertex_count");
+    return 1;
+}
+
+static int l_aeros_probe(lua_State* L) {
+    auto* eng = getEngine(L);
+    const float x = static_cast<float>(luaL_optnumber(L, 1, 0.0));
+    const float y = static_cast<float>(luaL_optnumber(L, 2, 0.0));
+    const float z = static_cast<float>(luaL_optnumber(L, 3, 0.0));
+    ProbeSample s{};
+    if (eng && eng->bridge().probePoint) s = eng->bridge().probePoint(x, y, z);
+    lua_newtable(L);
+    lua_pushnumber(L, s.vx);         lua_setfield(L, -2, "vx");
+    lua_pushnumber(L, s.vy);         lua_setfield(L, -2, "vy");
+    lua_pushnumber(L, s.vz);         lua_setfield(L, -2, "vz");
+    lua_pushnumber(L, s.speed);      lua_setfield(L, -2, "speed");
+    lua_pushnumber(L, s.pressurePa); lua_setfield(L, -2, "p");
+    lua_pushnumber(L, s.cp);         lua_setfield(L, -2, "cp");
+    lua_pushnumber(L, s.vorticity);  lua_setfield(L, -2, "vort");
+    lua_pushnumber(L, s.mach);       lua_setfield(L, -2, "mach");
+    lua_pushboolean(L, s.solid);     lua_setfield(L, -2, "solid");
     return 1;
 }
 
@@ -275,6 +305,63 @@ static int l_ui_setTooltip(lua_State* L) {
     return 0;
 }
 
+static int l_ui_plotLines(lua_State* L) {
+    const char* lbl = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const float height = static_cast<float>(luaL_optnumber(L, 3, 60.0));
+    std::vector<float> vals;
+    const lua_Integer n = std::min<lua_Integer>(luaL_len(L, 2), 4096);
+    vals.reserve(static_cast<size_t>(n));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 2, i);
+        vals.push_back(static_cast<float>(lua_tonumber(L, -1)));
+        lua_pop(L, 1);
+    }
+    if (auto* b = reqBackend(L)) {
+        b->plotLines(lbl, vals.data(), static_cast<int>(vals.size()), height);
+    }
+    return 0;
+}
+
+static int l_ui_beginTable(lua_State* L) {
+    const char* id = luaL_checkstring(L, 1);
+    const int cols = static_cast<int>(luaL_checkinteger(L, 2));
+    const bool border = lua_isnoneornil(L, 3) ? true : (lua_toboolean(L, 3) != 0);
+    bool open = false;
+    if (auto* b = reqBackend(L)) open = b->beginTable(id, cols, border);
+    lua_pushboolean(L, open ? 1 : 0);
+    return 1;
+}
+
+static int l_ui_tableSetupColumn(lua_State* L) {
+    const char* lbl = luaL_checkstring(L, 1);
+    const float w = static_cast<float>(luaL_optnumber(L, 2, 0.0));
+    if (auto* b = reqBackend(L)) b->tableSetupColumn(lbl, w);
+    return 0;
+}
+
+static int l_ui_tableHeadersRow(lua_State* L) {
+    if (auto* b = reqBackend(L)) b->tableHeadersRow();
+    return 0;
+}
+
+static int l_ui_tableNextRow(lua_State* L) {
+    if (auto* b = reqBackend(L)) b->tableNextRow();
+    return 0;
+}
+
+static int l_ui_tableNextColumn(lua_State* L) {
+    bool vis = false;
+    if (auto* b = reqBackend(L)) vis = b->tableNextColumn();
+    lua_pushboolean(L, vis ? 1 : 0);
+    return 1;
+}
+
+static int l_ui_endTable(lua_State* L) {
+    if (auto* b = reqBackend(L)) b->endTable();
+    return 0;
+}
+
 // One-liner bound directly to settingsRegistry with automatic [mn, mx] clamping
 static int l_ui_settingSlider(lua_State* L) {
     auto* eng = getEngine(L);
@@ -339,31 +426,39 @@ static const luaL_Reg kAerosLib[] = {
     {"keys",   l_aeros_keys},
     {"action", l_aeros_action},
     {"info",   l_aeros_info},
+    {"probe",  l_aeros_probe},
     {"log",    l_aeros_log},
     {nullptr,  nullptr}
 };
 
 static const luaL_Reg kUiLib[] = {
-    {"text",            l_ui_text},
-    {"textDisabled",    l_ui_textDisabled},
-    {"textColored",     l_ui_textColored},
-    {"separator",       l_ui_separator},
-    {"sameLine",        l_ui_sameLine},
-    {"spacing",         l_ui_spacing},
-    {"section",         l_ui_section},
-    {"button",          l_ui_button},
-    {"smallButton",     l_ui_smallButton},
-    {"checkbox",        l_ui_checkbox},
-    {"sliderFloat",     l_ui_sliderFloat},
-    {"sliderInt",       l_ui_sliderInt},
-    {"combo",           l_ui_combo},
-    {"beginMenu",       l_ui_beginMenu},
-    {"endMenu",         l_ui_endMenu},
-    {"menuItem",        l_ui_menuItem},
-    {"setTooltip",      l_ui_setTooltip},
-    {"settingSlider",   l_ui_settingSlider},
-    {"settingCheckbox", l_ui_settingCheckbox},
-    {nullptr,           nullptr}
+    {"text",             l_ui_text},
+    {"textDisabled",     l_ui_textDisabled},
+    {"textColored",      l_ui_textColored},
+    {"separator",        l_ui_separator},
+    {"sameLine",         l_ui_sameLine},
+    {"spacing",          l_ui_spacing},
+    {"section",          l_ui_section},
+    {"button",           l_ui_button},
+    {"smallButton",      l_ui_smallButton},
+    {"checkbox",         l_ui_checkbox},
+    {"sliderFloat",      l_ui_sliderFloat},
+    {"sliderInt",        l_ui_sliderInt},
+    {"combo",            l_ui_combo},
+    {"beginMenu",        l_ui_beginMenu},
+    {"endMenu",          l_ui_endMenu},
+    {"menuItem",         l_ui_menuItem},
+    {"setTooltip",       l_ui_setTooltip},
+    {"plotLines",        l_ui_plotLines},
+    {"beginTable",       l_ui_beginTable},
+    {"tableSetupColumn", l_ui_tableSetupColumn},
+    {"tableHeadersRow",  l_ui_tableHeadersRow},
+    {"tableNextRow",     l_ui_tableNextRow},
+    {"tableNextColumn",  l_ui_tableNextColumn},
+    {"endTable",         l_ui_endTable},
+    {"settingSlider",    l_ui_settingSlider},
+    {"settingCheckbox",  l_ui_settingCheckbox},
+    {nullptr,            nullptr}
 };
 
 // ============================================================================
@@ -413,6 +508,7 @@ bool LuaUIEngine::initVM() {
 
 bool LuaUIEngine::loadFile(const std::string& path) {
     scriptPath_ = path;
+    lastFileMtimeNs_ = queryFileMtimeNs(path);
     std::ifstream f(path, std::ios::in);
     if (!f.is_open()) {
         lastError_ = "Cannot open Lua UI script: " + path;
@@ -449,6 +545,17 @@ bool LuaUIEngine::reload() {
     if (!scriptPath_.empty()) return loadFile(scriptPath_);
     if (!scriptCode_.empty()) return loadString(scriptCode_, "user_menu.lua");
     return false;
+}
+
+bool LuaUIEngine::pollAutoReload(double nowSec, bool* outReloadOk) {
+    if (!autoReload_ || scriptPath_.empty()) return false;
+    if (lastPollTime_ >= 0.0 && (nowSec - lastPollTime_) < 0.5) return false;
+    lastPollTime_ = nowSec;
+    const long long mtime = queryFileMtimeNs(scriptPath_);
+    if (mtime == 0 || mtime == lastFileMtimeNs_) return false;
+    const bool ok = loadFile(scriptPath_);
+    if (outReloadOk) *outReloadOk = ok;
+    return true;
 }
 
 bool LuaUIEngine::callGlobalVoidFn(const char* fnName) {

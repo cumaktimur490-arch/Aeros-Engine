@@ -5,6 +5,27 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.46.0] - 2026-11-22
+
+### Новое — GPU CUDA D3Q19 LBM, FSI CFD→МКЭ, модальный анализ, импорт OBJ/PLY, Plot-Over-Line и VTK-экспорт
+
+- **Связанная физика (FSI) CFD → МКЭ и модальный анализ:**
+  - Перенос поля поверхностного давления и сдвига LBM в узловые силы МКЭ (`caeApplyCfdPressureToFem`).
+  - Неблокирующий асинхронный расчёт МКЭ в отдельном потоке с отменой и прогрессом (`CaeAsyncSolveState`, `caeSolveStartAsync`/`caeSolveCancel`/`caePollAsyncSolve`).
+  - Собственные частоты и формы колебаний (`StudyAnalysis::Modal`, `femSolveModal`).
+- **LBM: авто-стоп по сходимости $C_d$, сравнение прогонов A/B и CUDA D3Q19:**
+  - Критерий автоматической остановки решателя при стабилизации $C_d$ (`autoStopOnCd`, `autoStopCdTol`, `autoStopCdWindow`, `lbmEvaluateAutoStopCd`).
+  - Таблица сравнения снимков прогонов Run A / Run B в UI.
+  - Ядра CUDA D3Q19 LBM (`kernel.cu`: BGK/TRT, модель Смагоринского, губчатые границы) с автоматическим безопасным откатом на CPU при отсутствии GPU (`useGPU`, `cuda_stub.cpp`).
+- **`AerosUI` + Lua 5.4.7 и OpenGL 3.3 рендерер:**
+  - Добавлены живая проба поля `aeros.probe(x, y, z)`, графики `ui.plotLines`, таблицы `ui.beginTable`/`endTable`, автоперезагрузка `pollAutoReload`, а также заголовочный рендерер `aerosui::GL3Renderer` (`aeros_ui_gl3.h`).
+- **Импорт моделей, трансформация и экспорт результатов:**
+  - Поддержка Wavefront `.obj` и Stanford `.ply` (ASCII и binary LE/BE) с автоматической проверкой и ремонтом нормалей (`loadMeshAuto`, `repairTriangleNormals`), поддержкой CLI и Drag&Drop.
+  - Трансформация активной модели (сдвиг, поворот, масштаб) и прижатие к земле (`transformActiveModel`, `minBB.y = 0`).
+  - Инструмент **Plot-Over-Line** (`sampleCfdLine`, графики `|V|` и `p`, экспорт CSV) и экспорт VTK XML (`.vti` `ImageData` и `.vtp` `PolyData` в `vtk_export.h`).
+- **Камера и чистый 3D-рендер:**
+  - Пресеты камеры `Front / Side / Top / Iso / Fit` (`Num1`/`Num3`/`Num7`/`Num0`), 4 слота закладок камеры и чистый 3D-снимок без интерфейса (`Ctrl+Shift+S` / кнопка **Clean 3D Shot**).
+
 ## [1.45.0] - 2026-11-22
 
 ### Новое — ядро C++17 `AerosUI` и встроенный Lua 5.4.7 для пользовательских меню (`scripts/ui/`)

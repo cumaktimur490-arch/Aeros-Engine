@@ -38,8 +38,11 @@
 #include <vector>
 #include <algorithm>
 #include <functional>
+#include <thread>
+#include <atomic>
 
 #include "globals.h"
+#include "atmosphere.h"
 #include "version.h"
 #include "lang.h"
 #include "debug_log.h"
@@ -210,9 +213,174 @@ inline bool caeBuildMesh() {
 }
 
 // -----------------------------------------------------
+// Перенос аэродинамического давления из CFD (LBM или аналитика) на внешние
+// грани сетки МКЭ (FSI: согласованные узловые силы F = -p * n * A / 4).
+// -----------------------------------------------------
+inline bool caeApplyCfdPressureToFem() {
+    StudyProject& pr = studyProject();
+    if (!pr.geometryLoaded && !caeSyncGeometry()) return false;
+    if (!caeMesh().built && !caeBuildMesh()) return false;
+    const FemMesh& m = caeMesh();
+    if (m.nodeCount <= 0 || m.faces.empty()) {
+        caeLog(2, "FSI", "сетка пуста — перенести давление CFD невозможно");
+        return false;
+    }
+
+    const bool hasLbm = lbmInitialized && lbmNx > 1 && lbmNy > 1 && lbmNz > 1 &&
+                        lbmPressure.size() == (size_t)lbmNx * (size_t)lbmNy * (size_t)lbmNz;
+    const float rhoAir = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+    const float vInf = (std::isfinite(flowSpeed) && flowSpeed > 0.01f) ? flowSpeed : 10.0f;
+    const float qDyn = 0.5f * rhoAir * vInf * vInf;
+    const float azRad = glm::radians(flowAzimuth);
+    const float elRad = glm::radians(flowElevation);
+    glm::vec3 fdir(std::cos(elRad) * std::cos(azRad), std::sin(elRad), std::cos(elRad) * std::sin(azRad));
+    const float flen = glm::length(fdir);
+    fdir = (flen > 1e-6f) ? (fdir / flen) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+    pr.cfdNodalForces.assign((size_t)m.nodeCount * 3, 0.0);
+    double sumFx = 0.0, sumFy = 0.0, sumFz = 0.0;
+    int sampledLbmFaces = 0;
+
+    for (const FemMesh::Face& fc : m.faces) {
+        double p = 0.0;
+        if (hasLbm) {
+            const float px = (float)(fc.cx + 0.55 * fc.nx * m.hx);
+            const float py = (float)(fc.cy + 0.55 * fc.ny * m.hy);
+            const float pz = (float)(fc.cz + 0.55 * fc.nz * m.hz);
+            const int ix = std::max(0, std::min(lbmNx - 1, (int)std::floor((px - lbmMinX) / std::max(1e-6f, lbmCellSizeX))));
+            const int iy = std::max(0, std::min(lbmNy - 1, (int)std::floor((py - lbmMinY) / std::max(1e-6f, lbmCellSizeY))));
+            const int iz = std::max(0, std::min(lbmNz - 1, (int)std::floor((pz - lbmMinZ) / std::max(1e-6f, lbmCellSizeZ))));
+            double pSum = 0.0;
+            int pCnt = 0;
+            for (int dz = -1; dz <= 1; ++dz) {
+                const int kz = iz + dz;
+                if (kz < 0 || kz >= lbmNz) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ky = iy + dy;
+                    if (ky < 0 || ky >= lbmNy) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int kx = ix + dx;
+                        if (kx < 0 || kx >= lbmNx) continue;
+                        const size_t c = ((size_t)kz * (size_t)lbmNy + (size_t)ky) * (size_t)lbmNx + (size_t)kx;
+                        if (c < lbmIsSolid.size() && !lbmIsSolid[c]) {
+                            const float pv = lbmPressure[c];
+                            if (std::isfinite(pv)) { pSum += (double)pv; pCnt++; }
+                        }
+                    }
+                }
+            }
+            if (pCnt > 0) {
+                p = pSum / (double)pCnt;
+                sampledLbmFaces++;
+            } else {
+                const size_t c = ((size_t)iz * (size_t)lbmNy + (size_t)iy) * (size_t)lbmNx + (size_t)ix;
+                const float pv = lbmPressure[c];
+                p = std::isfinite(pv) ? (double)pv : 0.0;
+            }
+        } else {
+            // Аналитическая оценка аэродинамического давления Cp*q по нормали грани
+            const float vn = fdir.x * (float)fc.nx + fdir.y * (float)fc.ny + fdir.z * (float)fc.nz;
+            const double cp = (vn < 0.0f) ? (double)(vn * vn) : (double)(-0.35f * vn);
+            p = (double)qDyn * cp;
+        }
+
+        // Давление жидкости действует ВНУТРЬ поверхности тела (-n)
+        const double w = -p * fc.area * 0.25;
+        const double fx = w * fc.nx, fy = w * fc.ny, fz = w * fc.nz;
+        for (int q = 0; q < 4; ++q) {
+            const int nd = fc.nodes[q];
+            if (nd < 0 || nd >= m.nodeCount) continue;
+            pr.cfdNodalForces[(size_t)nd * 3 + 0] += fx;
+            pr.cfdNodalForces[(size_t)nd * 3 + 1] += fy;
+            pr.cfdNodalForces[(size_t)nd * 3 + 2] += fz;
+        }
+        sumFx += 4.0 * fx; sumFy += 4.0 * fy; sumFz += 4.0 * fz;
+    }
+
+    pr.cfdLoadsApplied = true;
+    pr.cfdLoadTotalN = std::sqrt(sumFx * sumFx + sumFy * sumFy + sumFz * sumFz);
+    caeLog(0, "FSI", "перенесено CFD-давление (%s) на %zu граней (%d в жидкости LBM), результирующая сила %.4g Н",
+           hasLbm ? "поле LBM" : "оценка Cp*q", m.faces.size(), sampledLbmFaces, pr.cfdLoadTotalN);
+    return true;
+}
+
+// -----------------------------------------------------
 // Решение. Статус, невязка, число итераций и время — в StudyResults; сюда же
 // складываются предупреждения решателя (сетка / граничные условия / сходимость).
 // -----------------------------------------------------
+struct CaeAsyncSolveState {
+    std::atomic<bool>   running{false};
+    std::atomic<bool>   cancelRequested{false};
+    std::atomic<bool>   finished{false};
+    std::atomic<double> progress{0.0};
+    bool                lastOk = false;
+    std::string         errMsg;
+    StudyResults        pendingResults;
+    std::thread         worker;
+
+    ~CaeAsyncSolveState() {
+        cancelRequested.store(true, std::memory_order_relaxed);
+        if (worker.joinable()) worker.join();
+    }
+};
+
+inline CaeAsyncSolveState& caeAsyncSolve() {
+    static CaeAsyncSolveState s;
+    return s;
+}
+
+inline void caeFinalizeSolveResult(StudyProject& pr, bool ok, const std::string& err) {
+    pr.progress = 1.0;
+    pr.status = pr.results.status;
+    pr.progressText = studyStatusName(pr.results.status);
+    if (!err.empty()) caeLog(2, "решатель", "%s", err.c_str());
+    for (const std::string& w : pr.results.warnings) {
+        const char* cat = "решатель";
+        if (w.find("сетк") != std::string::npos) cat = "сетка";
+        else if (w.find("закреп") != std::string::npos || w.find("услов") != std::string::npos ||
+                 w.find("гранич") != std::string::npos) cat = "граничные условия";
+        else if (w.find("невязк") != std::string::npos || w.find("сходим") != std::string::npos ||
+                 w.find("равновес") != std::string::npos) cat = "сходимость";
+        caeLog(1, cat, "%s", w.c_str());
+    }
+    if (ok) {
+        caeLog(0, "решатель", "%s: %s, итераций %d, невязка %.3e, время %.1f мс, элементов %d, узлов %d",
+               studyAnalysisName(pr.analysis), studyStatusName(pr.results.status),
+               pr.results.iterations, pr.results.finalResidual, pr.results.solveTimeMs,
+               pr.results.elements, pr.results.nodes);
+        if (pr.analysis == StudyAnalysis::LinearStatic)
+            caeLog(0, "результаты", "макс. перемещение %.6g м, макс. фон Мизес %.6g Па, сумма сил %.6g Н, сумма реакций %.6g Н, энергия деформации %.6g Дж",
+                   pr.results.maxDisplacement, pr.results.maxVonMises,
+                   pr.results.appliedLoadSum, pr.results.reactionResultant, pr.results.strainEnergy);
+        else if (pr.analysis == StudyAnalysis::Modal)
+            caeLog(0, "результаты", "модальный анализ: найдено %zu мод, f1 = %.4g Гц",
+                   pr.results.modalFrequenciesHz.size(),
+                   pr.results.modalFrequenciesHz.empty() ? 0.0 : pr.results.modalFrequenciesHz[0]);
+        else
+            caeLog(0, "результаты", "температура %.6g..%.6g K, макс. тепловой поток %.6g Вт/м2, суммарный поток %.6g Вт",
+                   pr.results.minTemperature, pr.results.maxTemperature,
+                   pr.results.maxHeatFlux, pr.results.totalHeatRate);
+        // поле по умолчанию — то, что имеет смысл для выбранного анализа
+        CaeViewState& v = caeView();
+        if (pr.analysis == StudyAnalysis::LinearStatic) {
+            if (v.field == ResultFieldId::Temperature || v.field == ResultFieldId::HeatFluxMag ||
+                v.field == ResultFieldId::HeatFluxX || v.field == ResultFieldId::HeatFluxY ||
+                v.field == ResultFieldId::HeatFluxZ)
+                v.field = ResultFieldId::VonMises;
+        } else if (pr.analysis == StudyAnalysis::Modal) {
+            v.field = ResultFieldId::DisplacementMag;
+        } else {
+            if (v.field != ResultFieldId::Temperature && v.field != ResultFieldId::HeatFluxMag &&
+                v.field != ResultFieldId::HeatFluxX && v.field != ResultFieldId::HeatFluxY &&
+                v.field != ResultFieldId::HeatFluxZ)
+                v.field = ResultFieldId::Temperature;
+        }
+        caeApplyFieldToGeometry();
+    } else {
+        caeLog(2, "решатель", "расчёт не завершён: %s", studyStatusName(pr.results.status));
+    }
+}
+
 inline bool caeSolve(bool rebuildMesh) {
     StudyProject& pr = studyProject();
     pr.status = StudySolveStatus::Preparing;
@@ -241,7 +409,8 @@ inline bool caeSolve(bool rebuildMesh) {
     pr.progress = 0.25;
     pr.status = StudySolveStatus::Running;
     pr.progressText = (pr.analysis == StudyAnalysis::LinearStatic)
-                          ? "решение статической задачи" : "решение тепловой задачи";
+                          ? "решение статической задачи"
+                          : (pr.analysis == StudyAnalysis::Modal ? "модальный анализ" : "решение тепловой задачи");
 
     std::string err;
     bool ok = false;
@@ -250,21 +419,16 @@ inline bool caeSolve(bool rebuildMesh) {
         ok = femSolveLinearStatic(caeMesh(), pr, pr.results, err);
     else if (pr.analysis == StudyAnalysis::SteadyThermal)
         ok = femSolveSteadyThermal(caeMesh(), pr, pr.results, err);
+    else if (pr.analysis == StudyAnalysis::Modal)
+        ok = femSolveModal(caeMesh(), pr, pr.results, err);
     else {
-        // Модальный и нестационарный анализы НЕ реализованы: пункт в интерфейсе
-        // не появляется, а прямой вызов получает явный отказ вместо «нулевого»
-        // результата, который можно было бы принять за ответ.
         err = "этот тип анализа не реализован (см. документацию: следующие этапы)";
         caeLog(2, "анализ", "%s", err.c_str());
-        // Иначе pr.status остался бы от предыдущего успешного расчёта: интерфейс
-        // показывал бы «решено» и старые числа при фактически невыполненном расчёте.
         pr.results.status = StudySolveStatus::Error;
         pr.results.valid = false;
         pr.results.errorMessage = err;
     }
     } catch (const std::bad_alloc&) {
-        // Нехватка памяти на систему такого размера. Результаты чистим: оставлять
-        // частично заполненные поля нельзя — их приняли бы за ответ.
         ok = false;
         err = "не хватило памяти на расчёт такой сетки — уменьшите разрешение или предел сетки";
         pr.results.clear();
@@ -279,50 +443,133 @@ inline bool caeSolve(bool rebuildMesh) {
         pr.results.errorMessage = err;
         caeLog(2, "решатель", "%s", err.c_str());
     }
-    pr.progress = 1.0;
-    pr.status = pr.results.status;
-    pr.progressText = studyStatusName(pr.results.status);
-    if (!err.empty()) caeLog(2, "решатель", "%s", err.c_str());
-    for (const std::string& w : pr.results.warnings) {
-        const char* cat = "решатель";
-        if (w.find("сетк") != std::string::npos) cat = "сетка";
-        else if (w.find("закреп") != std::string::npos || w.find("услов") != std::string::npos ||
-                 w.find("гранич") != std::string::npos) cat = "граничные условия";
-        else if (w.find("невязк") != std::string::npos || w.find("сходим") != std::string::npos ||
-                 w.find("равновес") != std::string::npos) cat = "сходимость";
-        caeLog(1, cat, "%s", w.c_str());
+    caeFinalizeSolveResult(pr, ok, err);
+    return ok;
+}
+
+inline void caeSolveCancel() {
+    CaeAsyncSolveState& st = caeAsyncSolve();
+    if (st.running.load(std::memory_order_relaxed)) {
+        st.cancelRequested.store(true, std::memory_order_relaxed);
+        caeLog(1, "решатель", "запрошена отмена расчёта...");
     }
-    if (ok) {
-        caeLog(0, "решатель", "%s: %s, итераций %d, невязка %.3e, время %.1f мс, элементов %d, узлов %d",
-               studyAnalysisName(pr.analysis), studyStatusName(pr.results.status),
-               pr.results.iterations, pr.results.finalResidual, pr.results.solveTimeMs,
-               pr.results.elements, pr.results.nodes);
-        if (pr.analysis == StudyAnalysis::LinearStatic)
-            caeLog(0, "результаты", "макс. перемещение %.6g м, макс. фон Мизес %.6g Па, сумма сил %.6g Н, сумма реакций %.6g Н, энергия деформации %.6g Дж",
-                   pr.results.maxDisplacement, pr.results.maxVonMises,
-                   pr.results.appliedLoadSum, pr.results.reactionResultant, pr.results.strainEnergy);
-        else
-            caeLog(0, "результаты", "температура %.6g..%.6g K, макс. тепловой поток %.6g Вт/м2, суммарный поток %.6g Вт",
-                   pr.results.minTemperature, pr.results.maxTemperature,
-                   pr.results.maxHeatFlux, pr.results.totalHeatRate);
-        // поле по умолчанию — то, что имеет смысл для выбранного анализа
-        CaeViewState& v = caeView();
-        if (pr.analysis == StudyAnalysis::LinearStatic) {
-            if (v.field == ResultFieldId::Temperature || v.field == ResultFieldId::HeatFluxMag ||
-                v.field == ResultFieldId::HeatFluxX || v.field == ResultFieldId::HeatFluxY ||
-                v.field == ResultFieldId::HeatFluxZ)
-                v.field = ResultFieldId::VonMises;
-        } else {
-            if (v.field != ResultFieldId::Temperature && v.field != ResultFieldId::HeatFluxMag &&
-                v.field != ResultFieldId::HeatFluxX && v.field != ResultFieldId::HeatFluxY &&
-                v.field != ResultFieldId::HeatFluxZ)
-                v.field = ResultFieldId::Temperature;
+}
+
+inline void caePollAsyncSolve() {
+    CaeAsyncSolveState& st = caeAsyncSolve();
+    StudyProject& pr = studyProject();
+    if (st.running.load(std::memory_order_relaxed)) {
+        pr.progress = 0.1 + 0.85 * st.progress.load(std::memory_order_relaxed);
+    }
+    if (!st.finished.exchange(false, std::memory_order_acq_rel)) return;
+    if (st.worker.joinable()) st.worker.join();
+    pr.results = std::move(st.pendingResults);
+    caeFinalizeSolveResult(pr, st.lastOk, st.errMsg);
+}
+
+inline bool caeSolveStartAsync(bool rebuildMesh) {
+    CaeAsyncSolveState& st = caeAsyncSolve();
+    caePollAsyncSolve();
+    if (st.running.load(std::memory_order_relaxed)) return false;
+    if (st.worker.joinable()) st.worker.join();
+
+    StudyProject& pr = studyProject();
+    pr.status = StudySolveStatus::Preparing;
+    pr.progressText = "проверка постановки";
+    pr.issues = studyValidate(pr);
+    int errors = 0;
+    for (const StudyIssue& i : pr.issues) {
+        if (i.level == StudyNodeState::Error) errors++;
+        caeLog(i.level == StudyNodeState::Error ? 2 : 1, i.node.c_str(), "%s", i.text.c_str());
+    }
+    if (errors > 0) {
+        pr.status = StudySolveStatus::Error;
+        pr.results.status = StudySolveStatus::Error;
+        pr.results.errorMessage = "в постановке есть ошибки — см. вкладку «Сообщения»";
+        caeLog(2, "постановка", "расчёт не начат: ошибок %d", errors);
+        return false;
+    }
+    if (!pr.geometryLoaded && !caeSyncGeometry()) {
+        pr.status = StudySolveStatus::Error;
+        return false;
+    }
+    if (rebuildMesh || !caeMesh().built) {
+        pr.progressText = "построение сетки";
+        if (!caeBuildMesh()) { pr.status = StudySolveStatus::Error; return false; }
+    }
+    if (pr.analysis != StudyAnalysis::LinearStatic &&
+        pr.analysis != StudyAnalysis::SteadyThermal &&
+        pr.analysis != StudyAnalysis::Modal) {
+        return caeSolve(false);
+    }
+
+    pr.progress = 0.1;
+    pr.status = StudySolveStatus::Running;
+    pr.progressText = (pr.analysis == StudyAnalysis::LinearStatic)
+                          ? "решение статической задачи"
+                          : (pr.analysis == StudyAnalysis::Modal ? "модальный анализ" : "решение тепловой задачи");
+
+    st.cancelRequested.store(false, std::memory_order_relaxed);
+    st.finished.store(false, std::memory_order_relaxed);
+    st.progress.store(0.0, std::memory_order_relaxed);
+    st.running.store(true, std::memory_order_relaxed);
+    st.errMsg.clear();
+    st.pendingResults.clear();
+
+    // Копия входных параметров для фонового потока (без гонок с UI)
+    StudyProject snapPr = pr;
+    snapPr.results.clear();
+    const FemMesh snapMesh = caeMesh();
+
+    st.worker = std::thread([snapMesh, snapPr]() mutable {
+        CaeAsyncSolveState& s = caeAsyncSolve();
+        double prog = 0.0;
+        std::string err;
+        bool ok = false;
+        // Обновляем атомарный прогресс через периодическое чтение нельзя из femPCG напрямую без double*,
+        // поэтому передаём указатель на локальный prog и синхронизируем после шага; для PCG делаем
+        // лёгкий адаптер прямо через &prog, а UI читает из s.progress через лёгкую обёртку.
+        try {
+            struct ProgressProxy {
+                std::atomic<bool> stop{false};
+                std::thread ticker;
+                ProgressProxy(double& p, std::atomic<double>& out) {
+                    ticker = std::thread([&p, &out, this]() {
+                        while (!stop.load(std::memory_order_relaxed)) {
+                            out.store(p, std::memory_order_relaxed);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                        }
+                        out.store(p, std::memory_order_relaxed);
+                    });
+                }
+                ~ProgressProxy() { stop.store(true, std::memory_order_relaxed); if (ticker.joinable()) ticker.join(); }
+            } proxy(prog, s.progress);
+
+            if (snapPr.analysis == StudyAnalysis::LinearStatic)
+                ok = femSolveLinearStatic(snapMesh, snapPr, s.pendingResults, err, &s.cancelRequested, &prog);
+            else if (snapPr.analysis == StudyAnalysis::SteadyThermal)
+                ok = femSolveSteadyThermal(snapMesh, snapPr, s.pendingResults, err, &s.cancelRequested, &prog);
+            else if (snapPr.analysis == StudyAnalysis::Modal)
+                ok = femSolveModal(snapMesh, snapPr, s.pendingResults, err, &s.cancelRequested, &prog);
+        } catch (const std::bad_alloc&) {
+            ok = false;
+            err = "не хватило памяти на расчёт такой сетки — уменьшите разрешение или предел сетки";
+            s.pendingResults.clear();
+            s.pendingResults.status = StudySolveStatus::Error;
+            s.pendingResults.errorMessage = err;
+        } catch (const std::exception& e) {
+            ok = false;
+            err = std::string("расчёт прерван исключением: ") + e.what();
+            s.pendingResults.clear();
+            s.pendingResults.status = StudySolveStatus::Error;
+            s.pendingResults.errorMessage = err;
         }
-        caeApplyFieldToGeometry();
-        return true;
-    }
-    caeLog(2, "решатель", "расчёт не завершён: %s", studyStatusName(pr.results.status));
-    return false;
+        s.lastOk = ok;
+        s.errMsg = std::move(err);
+        s.running.store(false, std::memory_order_relaxed);
+        s.finished.store(true, std::memory_order_release);
+    });
+    return true;
 }
 
 // -----------------------------------------------------
@@ -783,34 +1030,44 @@ inline const char* caeResultSelName(int sel) {
 // Панель свойств исследования: показывает ровно то, что выбрано в дереве.
 // -----------------------------------------------------
 inline void caeDrawStudyProps() {
+    caePollAsyncSolve();
     StudyProject& pr = studyProject();
     CaeViewState& v = caeView();
     const StudyUnits u = pr.unitsSI();
+    const bool isRunning = caeAsyncSolve().running.load(std::memory_order_relaxed);
 
-    // ---- шапка: команда «Рассчитать» всегда на виду ----
-    if (ImGui::Button(_TR("Solve", "Рассчитать"), ImVec2(-1, 0))) {
-        caeSolve(true);
+    // ---- шапка: неблокирующая команда «Рассчитать» с прогрессом и отменой ----
+    if (isRunning) {
+        ImGui::ProgressBar((float)pr.progress, ImVec2(ImGui::GetContentRegionAvail().x - 105.0f, 0.0f));
+        ImGui::SameLine();
+        if (ImGui::Button(_TR("Cancel", "Отмена"), ImVec2(-1, 0))) caeSolveCancel();
+    } else {
+        if (ImGui::Button(_TR("Solve", "Рассчитать"), ImVec2(-1, 0))) {
+            if (ImGui::GetIO().BackendPlatformUserData != nullptr)
+                caeSolveStartAsync(true);
+            else
+                caeSolve(true);
+        }
+        if (ImGui::Button(_TR("Build mesh", "Построить сетку"))) caeBuildMesh();
+        ImGui::SameLine();
+        if (ImGui::Button(_TR("Sync geometry", "Синхронизировать геометрию"))) caeSyncGeometry();
     }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Build mesh", "Построить сетку"))) caeBuildMesh();
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Sync geometry", "Синхронизировать геометрию"))) caeSyncGeometry();
     ImGui::Text("%s: %s", _TR("Status", "Статус"), studyStatusName(pr.status));
     ImGui::Separator();
 
     // ---- анализ ----
     if (v.studySel == CAE_STUDY_ANALYSIS) {
         ImGui::TextUnformatted(_TR("Analysis type", "Тип анализа"));
-        int a = (int)pr.analysis;
-        // Только реально реализованные типы. Модальный и нестационарный появятся,
-        // когда будет готова общая база — в списке их нет, чтобы нельзя было
-        // выбрать неработающий режим.
+        int a = (pr.analysis == StudyAnalysis::SteadyThermal) ? 1
+              : (pr.analysis == StudyAnalysis::Modal ? 2 : 0);
         const char* items[] = {
             studyAnalysisName(StudyAnalysis::LinearStatic),
-            studyAnalysisName(StudyAnalysis::SteadyThermal)
+            studyAnalysisName(StudyAnalysis::SteadyThermal),
+            studyAnalysisName(StudyAnalysis::Modal)
         };
-        if (ImGui::Combo(_TR("Analysis", "Анализ"), &a, items, 2)) {
-            pr.analysis = (a == 1) ? StudyAnalysis::SteadyThermal : StudyAnalysis::LinearStatic;
+        if (ImGui::Combo(_TR("Analysis", "Анализ"), &a, items, 3)) {
+            pr.analysis = (a == 1) ? StudyAnalysis::SteadyThermal
+                        : (a == 2 ? StudyAnalysis::Modal : StudyAnalysis::LinearStatic);
             pr.results.clear();
             pr.status = StudySolveStatus::NotStarted;
             caeLog(0, "анализ", "тип анализа изменён на «%s»; прежние результаты сброшены",
@@ -824,9 +1081,13 @@ inline void caeDrawStudyProps() {
                                      "heat generation and convection; results — temperature field and heat flux.",
                                      "Стационарная теплопередача: теплопроводность с заданными температурами, "
                                      "потоком, тепловыделением и конвекцией; результаты — поле температур и тепловой поток."));
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s",
-            _TR("Modal and transient analyses are NOT implemented yet — planned for the next stage.",
-                "Модальный и нестационарный анализы НЕ реализованы — это следующий этап."));
+        ImGui::TextWrapped("%s", _TR("Modal analysis: natural frequencies (Hz) and mode shapes via subspace "
+                                     "inverse iteration (K * phi = omega^2 * M * phi).",
+                                     "Модальный анализ: собственные частоты (Гц) и формы колебаний методом "
+                                     "обратных итераций подпространства (K * phi = omega^2 * M * phi)."));
+        ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.95f, 1.0f), "%s",
+            _TR("Transient analysis is planned for a future release.",
+                "Нестационарный анализ запланирован для будущих версий."));
         ImGui::Separator();
         ImGui::TextUnformatted(_TR("Issues of the setup", "Замечания к постановке"));
         if (pr.issues.empty()) ImGui::TextDisabled("%s", _TR("no issues", "замечаний нет"));
@@ -951,7 +1212,7 @@ inline void caeDrawStudyProps() {
             if (ImGui::RadioButton(_TR("Assign to study", "Назначить исследованию"), pr.materialIndex == mi))
                 pr.materialIndex = mi;
             ImGui::Separator();
-            bool usedStructural = (pr.analysis == StudyAnalysis::LinearStatic);
+            bool usedStructural = (pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::Modal);
             if (usedStructural) {
                 if (caeInputSI(_TR("Young modulus E", "Модуль Юнга E"), &m.youngE, u, u.stress, unitNameStress(pr.units)))
                     caeLog(0, "материалы", "«%s»: E = %.6g Па", m.name.c_str(), m.youngE);
@@ -996,11 +1257,29 @@ inline void caeDrawStudyProps() {
             char nm[64];
             std::snprintf(nm, sizeof(nm), "%s %zu", _TR("Condition", "Условие"), pr.loads.size() + 1);
             l.name = nm;
-            l.kind = (pr.analysis == StudyAnalysis::LinearStatic) ? StudyBCKind::Fixed : StudyBCKind::Temperature;
+            l.kind = (pr.analysis == StudyAnalysis::SteadyThermal) ? StudyBCKind::Temperature : StudyBCKind::Fixed;
             if (pr.geometryLoaded) l.region = studyFaceRegion(pr, 0, false, _TR("face X-", "грань X-"));
             pr.loads.push_back(l);
             v.studySel = CAE_STUDY_LOAD_BASE + (int)pr.loads.size() - 1;
             caeLog(0, "граничные условия", "добавлено условие «%s» [%s]", l.name.c_str(), studyBCKindName(l.kind));
+        }
+        if (pr.analysis == StudyAnalysis::LinearStatic) {
+            ImGui::SameLine();
+            if (ImGui::Button(_TR("Apply CFD pressure -> FEM", "Приложить давление CFD -> МКЭ"))) {
+                caeApplyCfdPressureToFem();
+            }
+            if (pr.cfdLoadsApplied) {
+                ImGui::SameLine();
+                if (ImGui::Button(_TR("Clear CFD", "Сбросить CFD"))) {
+                    pr.cfdLoadsApplied = false;
+                    pr.cfdNodalForces.clear();
+                    pr.cfdLoadTotalN = 0.0;
+                    caeLog(0, "FSI", "нагрузка давления CFD снята");
+                }
+                ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f),
+                                   "%s: %.4g Н", _TR("CFD FSI pressure active, resultant", "Давление CFD активно, сила"),
+                                   pr.cfdLoadTotalN);
+            }
         }
         ImGui::TextWrapped("%s", _TR("Quick presets by the faces of the model bounding box:",
                                      "Быстрые заготовки по граням габарита модели:"));
@@ -1015,7 +1294,7 @@ inline void caeDrawStudyProps() {
                     char nm[64];
                     std::snprintf(nm, sizeof(nm), "%s %zu", _TR("Condition", "Условие"), pr.loads.size() + 1);
                     l.name = nm;
-                    l.kind = (pr.analysis == StudyAnalysis::LinearStatic) ? StudyBCKind::Fixed : StudyBCKind::Temperature;
+                    l.kind = (pr.analysis == StudyAnalysis::SteadyThermal) ? StudyBCKind::Temperature : StudyBCKind::Fixed;
                     l.region = studyFaceRegion(pr, axis, sign != 0, b);
                     pr.loads.push_back(l);
                     v.studySel = CAE_STUDY_LOAD_BASE + (int)pr.loads.size() - 1;
@@ -1049,7 +1328,7 @@ inline void caeDrawStudyProps() {
             // тип условия: только допустимые для текущего анализа
             std::vector<StudyBCKind> kinds;
             std::vector<const char*> knames;
-            if (pr.analysis == StudyAnalysis::LinearStatic) {
+            if (pr.analysis == StudyAnalysis::LinearStatic || pr.analysis == StudyAnalysis::Modal) {
                 kinds = { StudyBCKind::Fixed, StudyBCKind::Displacement, StudyBCKind::Force,
                           StudyBCKind::Pressure, StudyBCKind::Gravity };
             } else {
@@ -1247,13 +1526,15 @@ inline void caeDrawStudyProps() {
                                _TR("tolerance must be in (0 .. 1e-2]", "допуск должен быть в (0 .. 1e-2]"));
         }
         ImGui::Checkbox(_TR("Jacobi preconditioning", "Диагональное предусловливание (Jacobi)"), &pr.solver.jacobiPrecond);
+        if (pr.analysis == StudyAnalysis::Modal) {
+            ImGui::SliderInt(_TR("Number of natural modes", "Число собственных форм"), &pr.solver.modalModes, 1, 10);
+        }
         ImGui::Separator();
-        ImGui::TextWrapped("%s", _TR("The solver is synchronous: the interface does not update while it runs. "
-                                     "Iteration count grows quickly with mesh size — the method is CG without "
-                                     "multigrid.",
-                                     "Решатель работает синхронно: интерфейс не обновляется, пока идёт расчёт. "
-                                     "Число итераций быстро растёт с размером сетки — метод CG, без многосеточного "
-                                     "ускорения."));
+        ImGui::TextWrapped("%s", _TR("The solver runs asynchronously in a background thread with live progress "
+                                     "and a Cancel button. Iteration count grows with mesh size — the method "
+                                     "is matrix-free Jacobi CG.",
+                                     "Решатель работает асинхронно в фоновом потоке с индикатором прогресса и "
+                                     "кнопкой отмены. Число итераций растёт с размером сетки (matrix-free CG)."));
     }
     // ---- результаты (в дереве исследования — сводка) ----
     else if (v.studySel == CAE_STUDY_RESULTS) {
@@ -1302,6 +1583,25 @@ inline void caeDrawResultsSummary(const StudyProject& pr, const StudyUnits& u) {
             const double err = std::fabs(r.reactionResultant - r.appliedLoadSum) / r.appliedLoadSum * 100.0;
             std::snprintf(b, sizeof(b), "%s: %.3f %%", _TR("Equilibrium check |R|-|F| / |F|", "Проверка равновесия |R|-|F| / |F|"), err);
             ImGui::TextColored(err > 2.0 ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.75f, 0.85f, 0.9f, 1.0f), "%s", b);
+        }
+    } else if (r.analysis == StudyAnalysis::Modal) {
+        ImGui::Text("%s: %zu", _TR("Natural modes computed", "Найдено собственных форм"), r.modalFrequenciesHz.size());
+        StudyResults& rMut = studyProject().results;
+        for (size_t m = 0; m < r.modalFrequenciesHz.size(); ++m) {
+            char mb[96];
+            std::snprintf(mb, sizeof(mb), "%s %zu: %.4f Гц",
+                          _TR("Mode", "Мода"), m + 1, r.modalFrequenciesHz[m]);
+            const bool active = (r.activeModalMode == (int)m);
+            if (ImGui::Selectable(mb, active)) {
+                rMut.activeModalMode = (int)m;
+                if (m < rMut.modalModeUx.size()) {
+                    rMut.ux = rMut.modalModeUx[m];
+                    rMut.uy = rMut.modalModeUy[m];
+                    rMut.uz = rMut.modalModeUz[m];
+                    caeView().field = ResultFieldId::DisplacementMag;
+                    caeApplyFieldToGeometry();
+                }
+            }
         }
     } else {
         caeTextSI(_TR("Min temperature", "Мин. температура"), r.minTemperature, u.temp, unitNameTemp(pr.units));
@@ -2036,9 +2336,15 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
                     pr.results.clear(); pr.status = StudySolveStatus::NotStarted;
                     caeLog(0, "анализ", "выбрана стационарная теплопередача");
                 }
+                if (ImGui::MenuItem(studyAnalysisName(StudyAnalysis::Modal), nullptr,
+                                    pr.analysis == StudyAnalysis::Modal)) {
+                    pr.analysis = StudyAnalysis::Modal;
+                    pr.results.clear(); pr.status = StudySolveStatus::NotStarted;
+                    caeLog(0, "анализ", "выбран модальный анализ");
+                }
                 ImGui::Separator();
-                ImGui::TextDisabled("%s", _TR("modal / transient — not implemented yet",
-                                              "модальный / нестационарный — не реализованы"));
+                ImGui::TextDisabled("%s", _TR("transient — planned",
+                                              "нестационарный — запланирован"));
                 ImGui::EndMenu();
             }
             if (ImGui::MenuItem(_TR("Sync geometry from model", "Синхронизировать геометрию из модели"), nullptr))
@@ -2049,7 +2355,10 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
             }
             if (ImGui::MenuItem(_TR("Solve", "Рассчитать"), "Ctrl+Enter", nullptr)) {
                 st.workspace = 1;
-                caeSolve(true);
+                if (ImGui::GetIO().BackendPlatformUserData != nullptr)
+                    caeSolveStartAsync(true);
+                else
+                    caeSolve(true);
             }
             if (ImGui::MenuItem(_TR("Clear results", "Очистить результаты"), nullptr, pr.results.valid)) {
                 pr.results.clear();
@@ -2297,6 +2606,12 @@ inline void caeDrawStatusBarCae(int workspace) {
                           unitToDisplay(pr.results.maxDisplacement, u.length), unitNameLength(pr.units),
                           unitToDisplay(pr.results.maxVonMises, u.stress), unitNameStress(pr.units),
                           _TR("iters", "итер"), pr.results.iterations, pr.results.finalResidual,
+                          pr.results.solveTimeMs, pr.results.elements);
+        else if (pr.analysis == StudyAnalysis::Modal)
+            std::snprintf(b, sizeof(b), "%s %zu | f1 = %.4g Гц | %s %d | %.0f мс | элементов %d",
+                          _TR("modes", "мод"), pr.results.modalFrequenciesHz.size(),
+                          pr.results.modalFrequenciesHz.empty() ? 0.0 : pr.results.modalFrequenciesHz[0],
+                          _TR("iters", "итер"), pr.results.iterations,
                           pr.results.solveTimeMs, pr.results.elements);
         else
             std::snprintf(b, sizeof(b), "T %.4g..%.4g %s | q max %.4g %s | %s %d | невязка %.2e | %.0f мс | элементов %d",

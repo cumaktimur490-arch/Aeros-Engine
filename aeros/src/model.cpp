@@ -227,9 +227,9 @@ static bool applyLoadedGeometry(std::vector<float>& vertices, std::vector<float>
 
 bool loadModel(const std::string& path) {
     std::vector<float> vertices, normals;
-    if (!loadSTL(path, vertices, normals)) {
-        std::cerr << "[Model] Failed to load STL: " << path << std::endl;
-        DBG_ERROR("не удалось прочитать STL-файл: %s", path.c_str());
+    if (!loadMeshAuto(path, vertices, normals)) {
+        std::cerr << "[Model] Failed to load model: " << path << std::endl;
+        DBG_ERROR("не удалось прочитать файл модели: %s", path.c_str());
         return false;
     }
     if (vertices.empty() || normals.empty()) {
@@ -246,10 +246,51 @@ bool loadModel(const std::string& path) {
     if (vertices.size() % 9 != 0) {
         std::cerr << "[Model] Warning: vertices not multiple of 9 (triangles)" << std::endl;
     }
-    // v1.36.0 — STL: применяем выбранные единицы (по умолчанию мм → м).
+    // v1.36.0 — STL/OBJ/PLY: применяем выбранные единицы (по умолчанию мм -> м).
     if (!applyLoadedGeometry(vertices, normals, path, aeroModelUnitScale())) return false;
     aeroModelPath = path;
     return true;
+}
+
+bool transformActiveModel(const glm::vec3& translate, const glm::vec3& rotDeg,
+                          float scaleFactor, bool dropToGround) {
+    if (g_vertices.size() < 9 || g_normals.size() != g_vertices.size()) return false;
+    if (!std::isfinite(scaleFactor) || scaleFactor <= 1e-5f) scaleFactor = 1.0f;
+
+    const float rx = glm::radians(rotDeg.x), ry = glm::radians(rotDeg.y), rz = glm::radians(rotDeg.z);
+    const float cx = std::cos(rx), sx = std::sin(rx);
+    const float cy = std::cos(ry), sy = std::sin(ry);
+    const float cz = std::cos(rz), sz = std::sin(rz);
+    // R = Rz * Ry * Rx (column-major glm::mat3)
+    glm::mat3 Rx(1, 0, 0,  0, cx, sx,  0, -sx, cx);
+    glm::mat3 Ry(cy, 0, -sy,  0, 1, 0,  sy, 0, cy);
+    glm::mat3 Rz(cz, sz, 0,  -sz, cz, 0,  0, 0, 1);
+    const glm::mat3 R = Rz * Ry * Rx;
+
+    const glm::vec3 pivot = center;
+    std::vector<float> newVerts = g_vertices;
+    std::vector<float> newNorms = g_normals;
+
+    float newMinY = FLT_MAX;
+    for (size_t i = 0; i + 2 < newVerts.size(); i += 3) {
+        glm::vec3 p(newVerts[i], newVerts[i + 1], newVerts[i + 2]);
+        p = R * ((p - pivot) * scaleFactor) + pivot + translate;
+        newVerts[i] = p.x; newVerts[i + 1] = p.y; newVerts[i + 2] = p.z;
+        if (p.y < newMinY) newMinY = p.y;
+
+        glm::vec3 n(newNorms[i], newNorms[i + 1], newNorms[i + 2]);
+        n = R * n;
+        const float nl = glm::length(n);
+        if (nl > 1e-9f) n /= nl; else n = glm::vec3(0.0f, 1.0f, 0.0f);
+        newNorms[i] = n.x; newNorms[i + 1] = n.y; newNorms[i + 2] = n.z;
+    }
+    if (dropToGround && std::isfinite(newMinY)) {
+        for (size_t i = 1; i < newVerts.size(); i += 3) {
+            newVerts[i] -= newMinY;
+        }
+    }
+    const std::string label = aeroModelPath.empty() ? std::string("transformed") : aeroModelPath;
+    return applyLoadedGeometry(newVerts, newNorms, label, 1.0f);
 }
 
 // v1.34.0 — демонстрационное тело без файла. Геометрия строится аналитически

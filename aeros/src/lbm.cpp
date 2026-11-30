@@ -8,6 +8,7 @@
 #include "forces.h"
 #include "atmosphere.h"
 #include "mem_budget.h"
+#include "cuda_api.h"
 
 #include <glm/glm.hpp>
 #include <iostream>
@@ -30,6 +31,27 @@
 // линкуется без решателя LBM.
 bool lbmInitialized = false;
 bool lbmConverged = false;
+bool lbmCdConverged = false;
+float lbmCdLastDelta = 1.0f;
+static float s_autoStopPrevCd = 0.0f;
+static bool  s_autoStopHasPrev = false;
+static int   s_autoStopStableTicks = 0;
+static bool  s_gpuLbmActive = false;
+
+static CudaLbmConfig makeCudaLbmConfig(float tau0, float inUx, float inUy, float inUz,
+                                       int flowAxis, int flowSign) {
+    CudaLbmConfig cfg{};
+    cfg.nx = lbmNx; cfg.ny = lbmNy; cfg.nz = lbmNz;
+    cfg.tau = tau0;
+    cfg.smagorinskyC = lbmParams.useTurbulence ? lbmParams.smagorinskyC : 0.0f;
+    cfg.inUx = inUx; cfg.inUy = inUy; cfg.inUz = inUz;
+    cfg.flowAxis = flowAxis; cfg.flowSign = flowSign;
+    cfg.useConvectiveOutlet = lbmParams.useConvectiveOutlet ? 1 : 0;
+    cfg.spongeLayers = lbmParams.useFlagshipBoundaries ? lbmParams.spongeLayers : 0;
+    cfg.spongeStrength = lbmParams.spongeStrength;
+    cfg.collisionMode = (lbmEffectiveCollisionMode() == LBMCollisionMode::TRT) ? 1 : 0;
+    return cfg;
+}
 int lbmCurrentStep = 0;
 float lbmAvgRho = 1.0f;
 float lbmAvgKineticEnergy = 0.0f;
@@ -1418,6 +1440,11 @@ void initLBM() {
 
     lbmCurrentStep = 0;
     lbmConverged = false;
+    lbmCdConverged = false;
+    lbmCdLastDelta = 1.0f;
+    s_autoStopPrevCd = 0.0f;
+    s_autoStopHasPrev = false;
+    s_autoStopStableTicks = 0;
     lbmInitialized = true;
     lbmAvgRho = 1.0f;
     lbmAvgKineticEnergy = initUx*initUx + initUy*initUy + initUz*initUz;
@@ -1473,6 +1500,25 @@ void initLBM() {
     s_lastResidualU = 0.0f;
     s_didWarmup = false;
     rebuildLBMTiles();
+
+    s_gpuLbmActive = false;
+    if (lbmParams.useGPU && !thermalParams.enabled && cudaLbmAvailable()) {
+        std::vector<unsigned char> solidMask((size_t)total, 0);
+        for (int i = 0; i < total; ++i)
+            solidMask[(size_t)i] = (lbmIsSolid[(size_t)i] || lbmIsGround[(size_t)i]) ? 1u : 0u;
+        int axG = 0, sgnG = 1;
+        glm::vec3 fdG;
+        computeFlowAxis(axG, sgnG, fdG);
+        CudaLbmConfig cfg = makeCudaLbmConfig(lbmParams.tau, initUx, initUy, initUz, axG, sgnG);
+        if (cudaLbmInit(solidMask.data(), f.data(), &cfg)) {
+            s_gpuLbmActive = true;
+            DBG_PHYS("LBM: CUDA D3Q19 GPU-бэкенд активен (%dx%dx%d)", lbmNx, lbmNy, lbmNz);
+        } else {
+            char cErr[512] = {0};
+            if (cudaConsumeError(cErr, sizeof(cErr)))
+                DBG_PHYS("LBM CUDA init fallback -> CPU: %s", cErr);
+        }
+    }
 
     {
         int axInit, sgnInit;
@@ -1879,6 +1925,8 @@ void resetLBM() {
 
 void shutdownLBM() {
     lbmStopAsyncWorker();
+    cudaLbmShutdown();
+    s_gpuLbmActive = false;
     s_cachedCVValid = false;
     s_cachedCVForceN = glm::vec3(0.0f);
     if (lbmInitialized) DBG_PHYS("LBM: остановлен на шаге %d", lbmCurrentStep);
@@ -1997,6 +2045,62 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
     }
 
     float velScale = sanitizeVelScale(flowSpeed, U0mag);
+
+    // CUDA D3Q19 ускорение при useGPU == true с автоматическим откатом на CPU при любой ошибке
+    if (st == nullptr && lbmParams.useGPU && !thermalParams.enabled && steps > 0) {
+        if (!s_gpuLbmActive && cudaLbmAvailable()) {
+            std::vector<unsigned char> solidMask(totalSz, 0);
+            for (size_t i = 0; i < totalSz; ++i)
+                solidMask[i] = (lbmIsSolid[i] || lbmIsGround[i]) ? 1u : 0u;
+            CudaLbmConfig cfgInit = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign);
+            s_gpuLbmActive = (cudaLbmInit(solidMask.data(), f.data(), &cfgInit) != 0);
+        }
+        if (s_gpuLbmActive) {
+            CudaLbmConfig cfg = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign);
+            if (cudaLbmStep(steps, &cfg, lbmRho.data(), lbmUx.data(), lbmUy.data(), lbmUz.data())) {
+                const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+                const float pFactor = rhoPhys * cs2 * velScale * velScale;
+                double sumRho = 0.0, sumKE = 0.0;
+                float maxVelLB = 0.0f, pMin = 1e30f, pMax = -1e30f;
+                long long fluidCnt = 0;
+                for (int i = 0; i < total; ++i) {
+                    if (lbmIsSolid[i] || lbmIsGround[i]) {
+                        lbmUxWorld[i] = lbmUyWorld[i] = lbmUzWorld[i] = 0.0f;
+                        lbmPressure[i] = 0.0f;
+                        continue;
+                    }
+                    const float ux = lbmUx[i], uy = lbmUy[i], uz = lbmUz[i], r = lbmRho[i];
+                    lbmUxWorld[i] = ux * velScale;
+                    lbmUyWorld[i] = uy * velScale;
+                    lbmUzWorld[i] = uz * velScale;
+                    const float p = (r - 1.0f) * pFactor;
+                    lbmPressure[i] = p;
+                    if (p < pMin) pMin = p;
+                    if (p > pMax) pMax = p;
+                    const float u2 = ux * ux + uy * uy + uz * uz;
+                    const float um = std::sqrt(u2);
+                    if (um > maxVelLB) maxVelLB = um;
+                    sumRho += (double)r;
+                    sumKE += 0.5 * (double)u2;
+                    fluidCnt++;
+                }
+                lbmCurrentStep += steps;
+                lbmAvgRho = (fluidCnt > 0) ? (float)(sumRho / (double)fluidCnt) : 1.0f;
+                lbmAvgKineticEnergy = (fluidCnt > 0) ? (float)(sumKE / (double)fluidCnt) : 0.0f;
+                lbmMaxVelocityLB = maxVelLB;
+                lbmMaxVelocityWorld = maxVelLB * velScale;
+                if (fluidCnt > 0) { lbmPressureMin = pMin; lbmPressureMax = pMax; }
+                s_cachedCVValid = false;
+                auto tGpuEnd = std::chrono::high_resolution_clock::now();
+                lbmTimeMs = std::chrono::duration<float, std::milli>(tGpuEnd - t0).count();
+                return;
+            }
+            char cErr[512] = {0};
+            if (cudaConsumeError(cErr, sizeof(cErr)))
+                DBG_PHYS("LBM CUDA step fallback -> CPU: %s", cErr);
+            s_gpuLbmActive = false;
+        }
+    }
     const float velScale2 = velScale * velScale;
 
     float* __restrict fPtr = f.data();
@@ -3342,7 +3446,10 @@ void updateLBM(float deltaTime, int forceSteps) {
             std::lock_guard<std::mutex> lk(s_snapMtx);
             if (s_readySnap.valid) std::swap(snap, s_readySnap);
         }
-        if (snap.valid) applyFieldBuffersToGlobals(snap);
+        if (snap.valid) {
+            applyFieldBuffersToGlobals(snap);
+            if (lbmParams.autoStopOnCd) lbmEvaluateAutoStopCd();
+        }
     }
 
     // Проверяем изменение геометрии, земли или параметров потока — живая реакция без ручного сброса
@@ -3452,6 +3559,53 @@ void updateLBM(float deltaTime, int forceSteps) {
         s_emaMsPerStep = (s_emaMsPerStep <= 0.0f) ? msPerStep : (0.7f * s_emaMsPerStep + 0.3f * msPerStep);
     }
     if ((lbmCurrentStep / 30) != (prevStep / 30)) computeLBMVorticityAndQ();
+    if (lbmParams.autoStopOnCd) lbmEvaluateAutoStopCd();
+}
+
+bool lbmEvaluateAutoStopCd() {
+    if (!lbmInitialized || lbmCurrentStep < 80) return false;
+    glm::vec3 fN(0.0f);
+    if (!lbmControlVolumeForceWorld(&fN)) return false;
+    const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+    const float vInf = (std::isfinite(flowSpeed) && flowSpeed > 0.01f) ? flowSpeed : 1.0f;
+    const float refA = (std::isfinite(aeroRefArea) && aeroRefArea > 1e-6f) ? aeroRefArea : 1.0f;
+    const float q = 0.5f * rhoPhys * vInf * vInf * refA;
+    if (!(q > 1e-9f)) return false;
+
+    int ax, sgn;
+    glm::vec3 fd;
+    computeFlowAxis(ax, sgn, fd);
+    const float dragN = glm::dot(fN, fd);
+    const float cd = dragN / q;
+    if (!std::isfinite(cd)) return false;
+
+    if (!s_autoStopHasPrev) {
+        s_autoStopPrevCd = cd;
+        s_autoStopHasPrev = true;
+        s_autoStopStableTicks = 0;
+        lbmCdLastDelta = 1.0f;
+        return false;
+    }
+    const float delta = std::fabs(cd - s_autoStopPrevCd);
+    s_autoStopPrevCd = cd;
+    lbmCdLastDelta = delta;
+
+    const float tol = std::max(1e-7f, lbmParams.autoStopCdTol);
+    if (delta <= tol) {
+        s_autoStopStableTicks++;
+    } else {
+        s_autoStopStableTicks = 0;
+    }
+    const int needTicks = std::max(3, lbmParams.autoStopCdWindow);
+    if (s_autoStopStableTicks >= needTicks) {
+        lbmCdConverged = true;
+        lbmConverged = true;
+        lbmParams.enabled = false;
+        DBG_PHYS("LBM авто-стоп: Cd=%.4f стабилизировался (|dCd|=%.2e <= %.2e на %d отсчётах)",
+                 cd, delta, tol, s_autoStopStableTicks);
+        return true;
+    }
+    return false;
 }
 
 // v1.11.0: улучшенная трилинейная интерполяция — учитывает только жидкие ячейки

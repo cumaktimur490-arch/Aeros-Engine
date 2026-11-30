@@ -70,6 +70,40 @@ inline void applyCameraPreset(int preset) {
     cameraPos = center - front * dist;
 }
 
+// v1.46.0 — закладки камеры (4 слота)
+struct CameraBookmark {
+    bool valid = false;
+    glm::vec3 pos{0.0f};
+    glm::vec3 front{0.0f, 0.0f, -1.0f};
+    float yawDeg = -90.0f;
+    float pitchDeg = 0.0f;
+    float fovDeg = 45.0f;
+};
+inline CameraBookmark g_cameraBookmarks[4];
+
+inline void saveCameraBookmark(int slot) {
+    if (slot < 0 || slot >= 4) return;
+    CameraBookmark& b = g_cameraBookmarks[slot];
+    b.valid = true;
+    b.pos = cameraPos;
+    b.front = cameraFront;
+    b.yawDeg = yaw;
+    b.pitchDeg = pitch;
+    b.fovDeg = fov;
+}
+
+inline bool loadCameraBookmark(int slot) {
+    if (slot < 0 || slot >= 4) return false;
+    const CameraBookmark& b = g_cameraBookmarks[slot];
+    if (!b.valid) return false;
+    cameraPos = b.pos;
+    cameraFront = b.front;
+    yaw = b.yawDeg;
+    pitch = b.pitchDeg;
+    fov = b.fovDeg;
+    return true;
+}
+
 // Главная панель инструментов ParaView под меню.
 inline void drawParaViewToolbar(UiLayoutState& st) {
     const ThemePalette& p = themePalette(st.theme);

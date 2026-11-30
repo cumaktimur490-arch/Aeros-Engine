@@ -39,6 +39,10 @@ extern "C" double glfwGetTime(void) { static double t = 0.0; return (t += 1.0 / 
 extern "C" void setVoxelData(const int*, const float*, int, int, int, float, float, float,
                              float, float, float) {}
 extern "C" int cudaConsumeError(char* buf, int sz) { if (buf && sz > 0) buf[0] = 0; return 0; }
+extern "C" int cudaLbmAvailable() { return 0; }
+extern "C" int cudaLbmInit(const unsigned char*, const float*, const CudaLbmConfig*) { return 0; }
+extern "C" int cudaLbmStep(int, const CudaLbmConfig*, float*, float*, float*, float*) { return 0; }
+extern "C" void cudaLbmShutdown() {}
 
 // Управляемые из теста загрузчики.
 static bool g_loadModelOk = false;
@@ -140,6 +144,8 @@ int main() {
     {
         using dropfiles::Kind;
         check(dropfiles::classify("wing.STL") == Kind::Model, "STL в верхнем регистре — модель");
+        check(dropfiles::classify("wing.obj") == Kind::Model, "OBJ — модель");
+        check(dropfiles::classify("wing.PLY") == Kind::Model, "PLY в верхнем регистре — модель");
         check(dropfiles::classify("/tmp/a b/wing.stl") == Kind::Model, "путь с пробелом — модель");
         check(dropfiles::classify("study.aerosproj") == Kind::Study, "проект — исследование");
         check(dropfiles::classify("old.study") == Kind::Study, "старое расширение .study понимается");

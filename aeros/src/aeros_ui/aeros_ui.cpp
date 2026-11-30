@@ -1867,6 +1867,50 @@ void Context::endPopup() {
     endPanel();
 }
 
+void Context::plotLines(const char* label, const float* values, int count,
+                        float scaleMin, float scaleMax, float height) {
+    const float h = (height > 16.0f) ? height : 60.0f;
+    const float w = defaultItemWidth();
+    const Vec2 pos = allocItem({w, h});
+    const Rect r(pos.x, pos.y, w, h);
+    DrawList* dl = getDrawList();
+    dl->addRectFilled({r.x, r.y}, {r.right(), r.bottom()}, theme.bgFrame, theme.rounding);
+    dl->addRect({r.x, r.y}, {r.right(), r.bottom()}, theme.border, theme.rounding, 1.0f);
+
+    if (values && count >= 2) {
+        float lo = scaleMin, hi = scaleMax;
+        if (lo >= hi) {
+            lo = 1e30f; hi = -1e30f;
+            for (int i = 0; i < count; ++i) {
+                if (std::isfinite(values[i])) {
+                    if (values[i] < lo) lo = values[i];
+                    if (values[i] > hi) hi = values[i];
+                }
+            }
+            if (lo > hi) { lo = 0.0f; hi = 1.0f; }
+            if (hi - lo < 1e-6f) { lo -= 0.5f; hi += 0.5f; }
+        }
+        std::vector<Vec2> pts;
+        pts.reserve(static_cast<size_t>(count));
+        const float pad = 4.0f;
+        const float pw = std::max(1.0f, r.w - 2.0f * pad);
+        const float ph = std::max(1.0f, r.h - 2.0f * pad);
+        for (int i = 0; i < count; ++i) {
+            const float fx = static_cast<float>(i) / static_cast<float>(count - 1);
+            const float v = std::isfinite(values[i]) ? values[i] : lo;
+            float fy = (v - lo) / (hi - lo);
+            if (fy < 0.0f) fy = 0.0f;
+            if (fy > 1.0f) fy = 1.0f;
+            pts.push_back({r.x + pad + fx * pw, r.bottom() - pad - fy * ph});
+        }
+        dl->addPolyline(pts.data(), static_cast<int>(pts.size()), theme.accent, false, 1.5f);
+    }
+    const std::string lbl = formatLabel(label);
+    if (!lbl.empty()) {
+        dl->addText({r.x + 6.0f, r.y + 3.0f}, theme.textMuted, lbl.c_str(), nullptr, 0.88f);
+    }
+}
+
 void Context::closeCurrentPopup() {
     openPopupId_ = 0;
 }

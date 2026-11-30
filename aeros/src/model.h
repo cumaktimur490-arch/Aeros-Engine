@@ -5,6 +5,7 @@
 // =====================================================
 
 #include <string>
+#include <glm/glm.hpp>
 
 bool loadModel(const std::string& path);
 
@@ -17,5 +18,10 @@ bool loadDemoBody(int kind);
 
 // Повторная загрузка текущей модели (STL или демо-тела) с новым разрешением сетки.
 bool reloadActiveModel();
+
+// v1.46.0 — трансформация активной модели (сдвиг, поворот X/Y/Z в градусах,
+// масштаб, прижатие к земле minBB.y = 0) с перестройкой воксельной сетки и LBM.
+bool transformActiveModel(const glm::vec3& translate, const glm::vec3& rotDeg,
+                          float scaleFactor, bool dropToGround);
 
 #endif // MODEL_H

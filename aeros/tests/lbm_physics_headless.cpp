@@ -21,6 +21,7 @@
 #include "flow_field.h"
 #include "potential_flow.h"
 #include "debug_log.h"
+#include "vtk_export.h"
 #include <cmath>
 #include <cstdio>
 #ifdef _OPENMP
@@ -44,6 +45,10 @@ static void check(bool cond, const char* what) {
 extern "C" double glfwGetTime(void) { static double t = 0.0; return (t += 1.0/60.0); }
 extern "C" void setVoxelData(const int*, const float*, int, int, int, float, float, float, float, float, float) {}
 extern "C" int  cudaConsumeError(char* buf, int sz) { if (buf && sz > 0) buf[0] = 0; return 0; }
+extern "C" int  cudaLbmAvailable() { return 0; }
+extern "C" int  cudaLbmInit(const unsigned char*, const float*, const CudaLbmConfig*) { return 0; }
+extern "C" int  cudaLbmStep(int, const CudaLbmConfig*, float*, float*, float*, float*) { return 0; }
+extern "C" void cudaLbmShutdown() {}
 void updateVertexColors() {}
 void computeLiftDrag() {}
 void drawModel() {}
@@ -735,6 +740,58 @@ int main() {
             if (!std::isfinite(c) || c < -1e-5f || c > 1.0001f) { sliceFinite = false; break; }
         }
         check(sliceFinite, "цвета CFD-среза 128x128 на 500 км/ч конечны и в [0, 1]");
+
+        // Авто-стоп LBM по стабилизации Cd
+        lbmParams.autoStopOnCd = true;
+        lbmParams.autoStopCdTol = 10.0f; // заведомо широкий порог для быстрого теста сходимости
+        lbmParams.autoStopCdWindow = 3;
+        for (int s = 0; s < 90; ++s) updateLBM(0.016f, 1);
+        check(lbmCdConverged && !lbmParams.enabled && std::isfinite(lbmCdLastDelta),
+              "авто-стоп LBM срабатывает при стабилизации Cd в пределах допуска");
+
+        // Проверка безопасного CPU-отката при useGPU = true без CUDA
+        lbmParams.autoStopOnCd = false;
+        lbmParams.useGPU = true;
+        lbmParams.enabled = true;
+        resetLBM();
+        stepLBMCPU(10);
+        check(lbmInitialized && lbmCurrentStep >= 10 && lbmBadPops == 0 && std::isfinite(lbmAvgRho),
+              "при useGPU=true в среде без CUDA решатель автоматически и корректно работает на CPU");
+        lbmParams.useGPU = false;
+
+        // Проверка Plot-Over-Line + VTK (.vti / .vtp) экспорта (v1.46.0)
+        const std::vector<CfdLineSample> lineProf = sampleCfdLine(
+            center + glm::vec3(-0.9f, 0.0f, 0.0f),
+            center + glm::vec3( 1.2f, 0.0f, 0.0f), 16);
+        check(lineProf.size() == 16 && std::isfinite(lineProf.front().uMag) && std::isfinite(lineProf.back().p),
+              "sampleCfdLine возвращает корректный профиль скорости и давления вдоль линии");
+        check(exportCfdLineCSV("/tmp/aeros_test_line.csv", lineProf), "экспорт профиля линии в CSV");
+        check(exportLbmVti("/tmp/aeros_test_field.vti"), "экспорт поля LBM в VTK .vti");
+        {
+            std::ifstream vf("/tmp/aeros_test_field.vti");
+            std::string line, content;
+            while (std::getline(vf, line)) content += line + "\n";
+            check(content.find("<VTKFile type=\"ImageData\"") != std::string::npos &&
+                  content.find("Name=\"Velocity\"") != std::string::npos &&
+                  content.find("Name=\"Pressure\"") != std::string::npos,
+                  "файл .vti содержит корректную XML структуру VTK ImageData");
+        }
+        if (g_vertices.empty()) {
+            g_vertices = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f };
+            g_normals  = { 0.0f, 0.0f, 1.0f,  0.0f, 0.0f, 1.0f,  0.0f, 0.0f, 1.0f };
+        }
+        check(exportSurfaceVtp("/tmp/aeros_test_surface.vtp"), "экспорт поверхностной сетки в VTK .vtp");
+        {
+            std::ifstream sf("/tmp/aeros_test_surface.vtp");
+            std::string line, content;
+            while (std::getline(sf, line)) content += line + "\n";
+            check(content.find("<VTKFile type=\"PolyData\"") != std::string::npos &&
+                  content.find("<Polys>") != std::string::npos,
+                  "файл .vtp содержит корректную XML структуру VTK PolyData");
+        }
+        std::remove("/tmp/aeros_test_line.csv");
+        std::remove("/tmp/aeros_test_field.vti");
+        std::remove("/tmp/aeros_test_surface.vtp");
 
         shutdownLBM();
     }

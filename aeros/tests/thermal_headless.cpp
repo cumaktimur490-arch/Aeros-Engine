@@ -44,6 +44,10 @@ static void checkf(bool cond, const char* fmt, double a, double b) {
 extern "C" double glfwGetTime(void) { static double t = 0.0; return (t += 1.0/60.0); }
 extern "C" void setVoxelData(const int*, const float*, int, int, int, float, float, float, float, float, float) {}
 extern "C" int  cudaConsumeError(char* buf, int sz) { if (buf && sz > 0) buf[0] = 0; return 0; }
+extern "C" int  cudaLbmAvailable() { return 0; }
+extern "C" int  cudaLbmInit(const unsigned char*, const float*, const CudaLbmConfig*) { return 0; }
+extern "C" int  cudaLbmStep(int, const CudaLbmConfig*, float*, float*, float*, float*) { return 0; }
+extern "C" void cudaLbmShutdown() {}
 void updateVertexColors() {}
 void computeLiftDrag() {}
 void drawModel() {}

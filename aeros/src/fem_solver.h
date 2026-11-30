@@ -53,6 +53,7 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <atomic>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -304,7 +305,9 @@ inline int femPCG(const FemOperator& op,
                   const StudySolverSettings& st,
                   std::vector<double>& history,
                   double& finalRel,
-                  bool& converged)
+                  bool& converged,
+                  std::atomic<bool>* cancelFlag = nullptr,
+                  double* progressOut = nullptr)
 {
     const int n = (int)f.size();
     converged = false;
@@ -338,6 +341,8 @@ inline int femPCG(const FemOperator& op,
     const int maxIt = st.maxIterations > 0 ? st.maxIterations : 1000;
     int it = 0;
     for (; it < maxIt; ++it) {
+        if (cancelFlag && (it % 8) == 0 && cancelFlag->load(std::memory_order_relaxed)) break;
+        if (progressOut && (it % 16) == 0) *progressOut = (double)it / (double)maxIt;
         if (finalRel <= tol) { converged = true; break; }
         op.apply(p, Kp);
         double pKp = 0.0;
@@ -580,6 +585,21 @@ inline bool femSetupSystem(const FemMesh& mesh, const StudyProject& pr, bool the
         }
     }
 
+    // --- распределённое давление из CFD (FSI) ---
+    if (!thermal && pr.cfdLoadsApplied && pr.cfdNodalForces.size() == (size_t)ndof) {
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (int nd = 0; nd < mesh.nodeCount; ++nd) {
+            const double fx = pr.cfdNodalForces[(size_t)nd*3 + 0];
+            const double fy = pr.cfdNodalForces[(size_t)nd*3 + 1];
+            const double fz = pr.cfdNodalForces[(size_t)nd*3 + 2];
+            sys.f[(size_t)nd*3 + 0] += fx;
+            sys.f[(size_t)nd*3 + 1] += fy;
+            sys.f[(size_t)nd*3 + 2] += fz;
+            sx += fx; sy += fy; sz += fz;
+        }
+        sys.appliedLoadSum += std::sqrt(sx*sx + sy*sy + sz*sz);
+    }
+
     if (ndof <= 0) { err = "в сетке нет узлов"; return false; }
     return true;
 }
@@ -797,7 +817,9 @@ inline void femNodalHeatFlux(const FemMesh& mesh, double kCond,
 // Линейный статический анализ: постановка -> решение -> результаты
 // -----------------------------------------------------
 inline bool femSolveLinearStatic(const FemMesh& mesh, const StudyProject& pr,
-                                 StudyResults& res, std::string& err) {
+                                 StudyResults& res, std::string& err,
+                                 std::atomic<bool>* cancelFlag = nullptr,
+                                 double* progressOut = nullptr) {
     res.clear();
     res.analysis = StudyAnalysis::LinearStatic;
     err.clear();
@@ -859,8 +881,15 @@ inline bool femSolveLinearStatic(const FemMesh& mesh, const StudyProject& pr,
     bool conv = false;
     double finalRel = 1.0;
     const int iters = femPCG(op, sys.diag, sys.f, sys.fixed, u, pr.solver,
-                             res.residualHistory, finalRel, conv);
+                             res.residualHistory, finalRel, conv, cancelFlag, progressOut);
     const auto t1 = std::chrono::steady_clock::now();
+
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        res.status = StudySolveStatus::Error;
+        err = "расчёт отменён пользователем";
+        res.errorMessage = err;
+        return false;
+    }
 
     res.nodes = mesh.nodeCount; res.elements = mesh.elemCount; res.dofs = ndof;
     res.iterations = iters;
@@ -942,7 +971,9 @@ inline bool femSolveLinearStatic(const FemMesh& mesh, const StudyProject& pr,
 // Стационарный тепловой анализ
 // -----------------------------------------------------
 inline bool femSolveSteadyThermal(const FemMesh& mesh, const StudyProject& pr,
-                                  StudyResults& res, std::string& err) {
+                                  StudyResults& res, std::string& err,
+                                  std::atomic<bool>* cancelFlag = nullptr,
+                                  double* progressOut = nullptr) {
     res.clear();
     res.analysis = StudyAnalysis::SteadyThermal;
     err.clear();
@@ -975,8 +1006,15 @@ inline bool femSolveSteadyThermal(const FemMesh& mesh, const StudyProject& pr,
     bool conv = false;
     double finalRel = 1.0;
     const int iters = femPCG(op, sys.diag, sys.f, sys.fixed, u, pr.solver,
-                             res.residualHistory, finalRel, conv);
+                             res.residualHistory, finalRel, conv, cancelFlag, progressOut);
     const auto t1 = std::chrono::steady_clock::now();
+
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        res.status = StudySolveStatus::Error;
+        err = "расчёт отменён пользователем";
+        res.errorMessage = err;
+        return false;
+    }
 
     res.nodes = mesh.nodeCount; res.elements = mesh.elemCount; res.dofs = ndof;
     res.iterations = iters;
@@ -1043,6 +1081,307 @@ inline bool femSolveSteadyThermal(const FemMesh& mesh, const StudyProject& pr,
 
     res.valid = (res.status == StudySolveStatus::Converged);
     return res.valid;
+}
+
+// -----------------------------------------------------
+// Модальный анализ: K * phi = omega^2 * M * phi
+// Метод: обратные итерации подпространства с PCG-обращением K,
+// M-ортогонализацией Грама-Шмидта и проекцией Рэлея-Ритца (Якоби)
+// для точного разделения близких и кратных собственных частот.
+// -----------------------------------------------------
+inline bool femSolveModal(const FemMesh& mesh, const StudyProject& pr,
+                          StudyResults& res, std::string& err,
+                          std::atomic<bool>* cancelFlag = nullptr,
+                          double* progressOut = nullptr) {
+    res.clear();
+    res.analysis = StudyAnalysis::Modal;
+    err.clear();
+    if (!mesh.built || mesh.elemCount <= 0) {
+        err = "нет объёмной сетки — постройте её";
+        res.status = StudySolveStatus::Error;
+        res.errorMessage = err;
+        return false;
+    }
+
+    const StudyMaterial& mat = pr.material();
+    if (!(mat.density > 0.0)) {
+        err = "плотность материала должна быть больше нуля для модального анализа";
+        res.status = StudySolveStatus::Error;
+        res.errorMessage = err;
+        return false;
+    }
+
+    FemOperator op;
+    FemSystemSetup sys;
+    res.status = StudySolveStatus::Preparing;
+    if (!femSetupSystem(mesh, pr, false, op, sys, err)) {
+        res.status = StudySolveStatus::Error; res.errorMessage = err; return false;
+    }
+
+    const int ndof = op.ndof;
+    long long nFixed = 0, nFree = 0;
+    for (int i = 0; i < ndof; ++i) {
+        if (sys.fixed[i]) nFixed++;
+        else nFree++;
+    }
+    if (nFixed == 0 || nFree == 0) {
+        err = (nFixed == 0)
+            ? "тело не закреплено: для модального анализа нужно закрепление"
+            : "все узлы закреплены: свободных степеней свободы нет";
+        res.status = StudySolveStatus::Error; res.errorMessage = err; return false;
+    }
+
+    // Сосредоточенная (lumped) диагональная матрица масс M:
+    // каждый Q1-гексаэдр вносит (rho * V_elem / 8) в 3 компоненты своих 8 узлов.
+    std::vector<double> massDiag((size_t)ndof, 0.0);
+    {
+        const double mNode = mat.density * op.em.volume / 8.0;
+        int nodes[8];
+        for (int e = 0; e < mesh.elemCount; ++e) {
+            mesh.elemNodesByIdx(e, nodes);
+            for (int a = 0; a < 8; ++a) {
+                const int nd = nodes[a];
+                if (nd < 0) continue;
+                for (int c = 0; c < 3; ++c) {
+                    const int d = nd * 3 + c;
+                    if (!sys.fixed[(size_t)d]) massDiag[(size_t)d] += mNode;
+                }
+            }
+        }
+    }
+
+    int kReq = pr.solver.modalModes;
+    if (kReq < 1) kReq = 1;
+    if (kReq > 10) kReq = 10;
+    if (kReq > (int)nFree) kReq = (int)nFree;
+    // Небольшой запас векторов подпространства ускоряет сходимость старших форм
+    const int kSub = std::min((int)nFree, std::min(12, kReq + 2));
+
+    auto mDot = [&](const std::vector<double>& a, const std::vector<double>& b) -> double {
+        double s = 0.0;
+        for (int i = 0; i < ndof; ++i) {
+            if (!sys.fixed[(size_t)i]) s += a[(size_t)i] * massDiag[(size_t)i] * b[(size_t)i];
+        }
+        return s;
+    };
+
+    // Начальный ортонормированный базис V[0..kSub-1] с разной пространственной модуляцией
+    std::vector<std::vector<double>> V((size_t)kSub, std::vector<double>((size_t)ndof, 0.0));
+    for (int j = 0; j < kSub; ++j) {
+        for (int nd = 0; nd < mesh.nodeCount; ++nd) {
+            const double rx = (mesh.nodeX(nd) - mesh.ox) / std::max(1e-9, mesh.ex * mesh.hx);
+            const double ry = (mesh.nodeY(nd) - mesh.oy) / std::max(1e-9, mesh.ey * mesh.hy);
+            const double rz = (mesh.nodeZ(nd) - mesh.oz) / std::max(1e-9, mesh.ez * mesh.hz);
+            const double w[3] = {
+                std::sin(3.14159265358979 * ((j + 1) * 0.5 * rx + 0.17 * ry + 0.11 * j)),
+                std::cos(3.14159265358979 * ((j + 1) * 0.4 * ry + 0.23 * rz + 0.19 * j)),
+                std::sin(3.14159265358979 * ((j + 1) * 0.6 * rz + 0.29 * rx + 0.31 * j))
+            };
+            for (int c = 0; c < 3; ++c) {
+                const int d = nd * 3 + c;
+                if (!sys.fixed[(size_t)d]) V[(size_t)j][(size_t)d] = w[c] + 0.01 * ((d + j) % 7 - 3);
+            }
+        }
+        // M-ортогонализация Грама-Шмидта
+        for (int p = 0; p < j; ++p) {
+            const double proj = mDot(V[(size_t)j], V[(size_t)p]);
+            for (int i = 0; i < ndof; ++i) V[(size_t)j][(size_t)i] -= proj * V[(size_t)p][(size_t)i];
+        }
+        const double nm = std::sqrt(std::max(0.0, mDot(V[(size_t)j], V[(size_t)j])));
+        if (nm > 0.0) {
+            const double inv = 1.0 / nm;
+            for (int i = 0; i < ndof; ++i) V[(size_t)j][(size_t)i] *= inv;
+        }
+    }
+
+    res.status = StudySolveStatus::Running;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    const int nSubIter = 8;
+    int totalPcgs = 0;
+    double lastRel = 1.0;
+    std::vector<double> rhs((size_t)ndof, 0.0);
+    std::vector<double> Kv((size_t)ndof, 0.0);
+    std::vector<double> tmpHist;
+    StudySolverSettings modalSt = pr.solver;
+    if (modalSt.relTolerance > 1e-7) modalSt.relTolerance = 1e-7;
+
+    std::vector<double> lastLambdas((size_t)kReq, 0.0);
+    for (int it = 0; it < nSubIter; ++it) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            res.status = StudySolveStatus::Error;
+            err = "модальный расчёт отменён пользователем";
+            res.errorMessage = err;
+            return false;
+        }
+        if (progressOut) *progressOut = (double)it / (double)nSubIter;
+
+        // 1. Обратный шаг подпространства: K * v_j^{new} = M * v_j
+        for (int j = 0; j < kSub; ++j) {
+            if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) break;
+            for (int i = 0; i < ndof; ++i)
+                rhs[(size_t)i] = sys.fixed[(size_t)i] ? 0.0 : (massDiag[(size_t)i] * V[(size_t)j][(size_t)i]);
+            std::vector<double> sol = V[(size_t)j];
+            bool conv = false;
+            double rel = 1.0;
+            const int iters = femPCG(op, sys.diag, rhs, sys.fixed, sol, modalSt,
+                                     tmpHist, rel, conv, cancelFlag, nullptr);
+            totalPcgs += iters;
+            lastRel = rel;
+            V[(size_t)j] = std::move(sol);
+            // M-ортогонализация (дважды для численной устойчивости)
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int p = 0; p < j; ++p) {
+                    const double proj = mDot(V[(size_t)j], V[(size_t)p]);
+                    for (int i = 0; i < ndof; ++i)
+                        V[(size_t)j][(size_t)i] -= proj * V[(size_t)p][(size_t)i];
+                }
+            }
+            const double nm = std::sqrt(std::max(0.0, mDot(V[(size_t)j], V[(size_t)j])));
+            if (nm > 1e-30) {
+                const double inv = 1.0 / nm;
+                for (int i = 0; i < ndof; ++i) V[(size_t)j][(size_t)i] *= inv;
+            }
+        }
+
+        // 2. Проекция Рэлея-Ритца: K_sub[a,b] = V[a]^T K V[b] (V уже M-ортонормирован)
+        std::vector<double> Ksub((size_t)(kSub * kSub), 0.0);
+        for (int b = 0; b < kSub; ++b) {
+            op.apply(V[(size_t)b], Kv);
+            for (int a = 0; a <= b; ++a) {
+                double s = 0.0;
+                for (int i = 0; i < ndof; ++i) {
+                    if (!sys.fixed[(size_t)i]) s += V[(size_t)a][(size_t)i] * Kv[(size_t)i];
+                }
+                Ksub[(size_t)(a * kSub + b)] = s;
+                Ksub[(size_t)(b * kSub + a)] = s;
+            }
+        }
+
+        // 3. Симметричный метод Якоби для Ksub * Q = Q * diag(lambda)
+        std::vector<double> Q((size_t)(kSub * kSub), 0.0);
+        for (int i = 0; i < kSub; ++i) Q[(size_t)(i * kSub + i)] = 1.0;
+        for (int sweep = 0; sweep < 40; ++sweep) {
+            double off = 0.0;
+            for (int p = 0; p < kSub; ++p) {
+                for (int q = p + 1; q < kSub; ++q) {
+                    const double apq = Ksub[(size_t)(p * kSub + q)];
+                    off += std::fabs(apq);
+                    if (std::fabs(apq) <= 1e-18 * (std::fabs(Ksub[(size_t)(p * kSub + p)]) +
+                                                   std::fabs(Ksub[(size_t)(q * kSub + q)]) + 1e-30))
+                        continue;
+                    const double app = Ksub[(size_t)(p * kSub + p)];
+                    const double aqq = Ksub[(size_t)(q * kSub + q)];
+                    const double tau = (aqq - app) / (2.0 * apq);
+                    const double t = (tau >= 0.0)
+                        ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                    const double c = 1.0 / std::sqrt(1.0 + t * t);
+                    const double s = t * c;
+                    Ksub[(size_t)(p * kSub + p)] = app - t * apq;
+                    Ksub[(size_t)(q * kSub + q)] = aqq + t * apq;
+                    Ksub[(size_t)(p * kSub + q)] = 0.0;
+                    Ksub[(size_t)(q * kSub + p)] = 0.0;
+                    for (int r = 0; r < kSub; ++r) {
+                        if (r != p && r != q) {
+                            const double arp = Ksub[(size_t)(r * kSub + p)];
+                            const double arq = Ksub[(size_t)(r * kSub + q)];
+                            Ksub[(size_t)(r * kSub + p)] = Ksub[(size_t)(p * kSub + r)] = c * arp - s * arq;
+                            Ksub[(size_t)(r * kSub + q)] = Ksub[(size_t)(q * kSub + r)] = s * arp + c * arq;
+                        }
+                        const double qrp = Q[(size_t)(r * kSub + p)];
+                        const double qrq = Q[(size_t)(r * kSub + q)];
+                        Q[(size_t)(r * kSub + p)] = c * qrp - s * qrq;
+                        Q[(size_t)(r * kSub + q)] = s * qrp + c * qrq;
+                    }
+                }
+            }
+            if (off <= 1e-14) break;
+        }
+
+        // Сортируем собственные значения по возрастанию и обновляем V <- V * Q
+        std::vector<int> order((size_t)kSub);
+        for (int i = 0; i < kSub; ++i) order[(size_t)i] = i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return Ksub[(size_t)(a * kSub + a)] < Ksub[(size_t)(b * kSub + b)];
+        });
+        std::vector<std::vector<double>> Vnext((size_t)kSub, std::vector<double>((size_t)ndof, 0.0));
+        double maxRelChange = 0.0;
+        for (int m = 0; m < kSub; ++m) {
+            const int col = order[(size_t)m];
+            for (int r = 0; r < kSub; ++r) {
+                const double w = Q[(size_t)(r * kSub + col)];
+                for (int i = 0; i < ndof; ++i) Vnext[(size_t)m][(size_t)i] += w * V[(size_t)r][(size_t)i];
+            }
+            if (m < kReq) {
+                const double lam = std::max(0.0, Ksub[(size_t)(col * kSub + col)]);
+                if (it > 0 && lastLambdas[(size_t)m] > 0.0) {
+                    const double rc = std::fabs(lam - lastLambdas[(size_t)m]) / lastLambdas[(size_t)m];
+                    if (rc > maxRelChange) maxRelChange = rc;
+                }
+                lastLambdas[(size_t)m] = lam;
+            }
+        }
+        V = std::move(Vnext);
+        res.residualHistory.push_back(it == 0 ? 1.0 : maxRelChange);
+        if (it >= 2 && maxRelChange < 1e-5) break;
+    }
+
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        res.status = StudySolveStatus::Error;
+        err = "модальный расчёт отменён пользователем";
+        res.errorMessage = err;
+        return false;
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    res.nodes = mesh.nodeCount;
+    res.elements = mesh.elemCount;
+    res.dofs = ndof;
+    res.iterations = totalPcgs;
+    res.finalResidual = res.residualHistory.empty() ? lastRel : res.residualHistory.back();
+    res.initialResidual = res.residualHistory.empty() ? 1.0 : res.residualHistory.front();
+    res.solveTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    res.volumeM3 = mesh.volume;
+    res.massKg = mesh.massKg;
+    res.warnings.insert(res.warnings.end(), sys.warnings.begin(), sys.warnings.end());
+
+    const double twoPi = 6.28318530717958647692;
+    res.modalFrequenciesHz.resize((size_t)kReq);
+    res.modalModeUx.resize((size_t)kReq);
+    res.modalModeUy.resize((size_t)kReq);
+    res.modalModeUz.resize((size_t)kReq);
+    for (int m = 0; m < kReq; ++m) {
+        const double lam = std::max(0.0, lastLambdas[(size_t)m]);
+        res.modalFrequenciesHz[(size_t)m] = std::sqrt(lam) / twoPi;
+        res.modalModeUx[(size_t)m].resize((size_t)mesh.nodeCount);
+        res.modalModeUy[(size_t)m].resize((size_t)mesh.nodeCount);
+        res.modalModeUz[(size_t)m].resize((size_t)mesh.nodeCount);
+        double maxAmp = 0.0;
+        for (int nd = 0; nd < mesh.nodeCount; ++nd) {
+            const double x = V[(size_t)m][(size_t)nd * 3 + 0];
+            const double y = V[(size_t)m][(size_t)nd * 3 + 1];
+            const double z = V[(size_t)m][(size_t)nd * 3 + 2];
+            const double amp = std::sqrt(x * x + y * y + z * z);
+            if (amp > maxAmp) maxAmp = amp;
+        }
+        const double norm = (maxAmp > 1e-30) ? (1.0 / maxAmp) : 1.0;
+        for (int nd = 0; nd < mesh.nodeCount; ++nd) {
+            res.modalModeUx[(size_t)m][(size_t)nd] = V[(size_t)m][(size_t)nd * 3 + 0] * norm;
+            res.modalModeUy[(size_t)m][(size_t)nd] = V[(size_t)m][(size_t)nd * 3 + 1] * norm;
+            res.modalModeUz[(size_t)m][(size_t)nd] = V[(size_t)m][(size_t)nd * 3 + 2] * norm;
+        }
+    }
+    res.activeModalMode = 0;
+    if (kReq > 0) {
+        res.ux = res.modalModeUx[0];
+        res.uy = res.modalModeUy[0];
+        res.uz = res.modalModeUz[0];
+        res.maxDisplacement = 1.0;
+    }
+    res.status = StudySolveStatus::Converged;
+    res.valid = true;
+    return true;
 }
 
 #endif // AEROS_FEM_SOLVER_H

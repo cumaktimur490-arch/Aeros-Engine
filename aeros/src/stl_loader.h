@@ -8,6 +8,10 @@
 #include <vector>
 
 bool loadSTL(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals);
+bool loadOBJ(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals);
+bool loadPLY(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals);
+bool loadMeshAuto(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals);
+int  repairTriangleNormals(std::vector<float>& vertices, std::vector<float>& normals);
 
 // Диалог выбора STL. ownerWindow — HWND главного окна (void*, чтобы не тащить
 // windows.h в заголовок); на Linux игнорируется.

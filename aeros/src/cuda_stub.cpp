@@ -89,3 +89,15 @@ extern "C" void setVoxelData(const int* voxel, const float* dist,
 
 // v1.26.0 — в CPU-сборке буферов устройства нет, освобождать нечего.
 extern "C" void cudaReleaseAll() {}
+
+extern "C" int cudaLbmAvailable() { return 0; }
+extern "C" int cudaLbmInit(const unsigned char* solidMask, const float* fInit, const CudaLbmConfig* cfg) {
+    (void)solidMask; (void)fInit; (void)cfg;
+    return 0;
+}
+extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
+                           float* outRho, float* outUx, float* outUy, float* outUz) {
+    (void)steps; (void)cfg; (void)outRho; (void)outUx; (void)outUy; (void)outUz;
+    return 0;
+}
+extern "C" void cudaLbmShutdown() {}

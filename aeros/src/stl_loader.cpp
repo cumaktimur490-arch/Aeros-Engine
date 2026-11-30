@@ -211,6 +211,345 @@ bool loadSTL(const std::string& filename, std::vector<float>& vertices, std::vec
     return !vertices.empty();
 }
 
+// -----------------------------------------------------
+// Проверка и ремонт нормалей треугольной сетки (v1.46.0)
+// -----------------------------------------------------
+int repairTriangleNormals(std::vector<float>& vertices, std::vector<float>& normals) {
+    if (vertices.size() < 9) { normals.clear(); return 0; }
+    const std::size_t triCount = vertices.size() / 9;
+    if (normals.size() != triCount * 9) normals.assign(triCount * 9, 0.0f);
+    int repaired = 0;
+    for (std::size_t t = 0; t < triCount; ++t) {
+        const std::size_t base = t * 9;
+        glm::vec3 v0(vertices[base+0], vertices[base+1], vertices[base+2]);
+        glm::vec3 v1(vertices[base+3], vertices[base+4], vertices[base+5]);
+        glm::vec3 v2(vertices[base+6], vertices[base+7], vertices[base+8]);
+        glm::vec3 faceN = glm::cross(v1 - v0, v2 - v0);
+        const float faceLen = glm::length(faceN);
+        faceN = (faceLen > 1e-12f && std::isfinite(faceLen)) ? (faceN / faceLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+        for (int k = 0; k < 3; ++k) {
+            const std::size_t idx = base + (std::size_t)k * 3;
+            float nx = normals[idx + 0], ny = normals[idx + 1], nz = normals[idx + 2];
+            const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz) || nLen < 1e-5f) {
+                normals[idx + 0] = faceN.x;
+                normals[idx + 1] = faceN.y;
+                normals[idx + 2] = faceN.z;
+                repaired++;
+            } else {
+                const float inv = 1.0f / nLen;
+                normals[idx + 0] *= inv;
+                normals[idx + 1] *= inv;
+                normals[idx + 2] *= inv;
+            }
+        }
+    }
+    return repaired;
+}
+
+// -----------------------------------------------------
+// Wavefront .OBJ импортёр (v/vt/vn, отрицательные индексы, триангуляция полигонов)
+// -----------------------------------------------------
+bool loadOBJ(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals) {
+    vertices.clear();
+    normals.clear();
+    std::ifstream file(filename);
+    if (!file.is_open()) return false;
+
+    std::vector<glm::vec3> posList;
+    std::vector<glm::vec3> normList;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        std::string tok;
+        ss >> tok;
+        if (tok == "v") {
+            float x = 0, y = 0, z = 0;
+            if (ss >> x >> y >> z) {
+                if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+                    posList.emplace_back(x, y, z);
+                else
+                    posList.emplace_back(0.0f, 0.0f, 0.0f);
+            }
+        } else if (tok == "vn") {
+            float nx = 0, ny = 0, nz = 0;
+            if (ss >> nx >> ny >> nz) {
+                if (std::isfinite(nx) && std::isfinite(ny) && std::isfinite(nz))
+                    normList.emplace_back(nx, ny, nz);
+                else
+                    normList.emplace_back(0.0f, 0.0f, 0.0f);
+            }
+        } else if (tok == "f") {
+            std::vector<int> vIdx, nIdx;
+            std::string vert;
+            while (ss >> vert) {
+                int vi = 0, ni = 0;
+                const size_t s1 = vert.find('/');
+                try {
+                    if (s1 == std::string::npos) {
+                        vi = std::stoi(vert);
+                    } else {
+                        vi = std::stoi(vert.substr(0, s1));
+                        const size_t s2 = vert.find('/', s1 + 1);
+                        if (s2 != std::string::npos && s2 + 1 < vert.size()) {
+                            ni = std::stoi(vert.substr(s2 + 1));
+                        }
+                    }
+                } catch (...) { vi = 0; ni = 0; }
+                if (vi < 0) vi = (int)posList.size() + 1 + vi;
+                if (ni < 0) ni = (int)normList.size() + 1 + ni;
+                if (vi >= 1 && vi <= (int)posList.size()) {
+                    vIdx.push_back(vi - 1);
+                    nIdx.push_back((ni >= 1 && ni <= (int)normList.size()) ? (ni - 1) : -1);
+                }
+            }
+            if (vIdx.size() < 3) continue;
+            for (size_t k = 1; k + 1 < vIdx.size(); ++k) {
+                const int ids[3] = { vIdx[0], vIdx[k], vIdx[k + 1] };
+                const int nids[3] = { nIdx[0], nIdx[k], nIdx[k + 1] };
+                const glm::vec3& p0 = posList[(size_t)ids[0]];
+                const glm::vec3& p1 = posList[(size_t)ids[1]];
+                const glm::vec3& p2 = posList[(size_t)ids[2]];
+                const glm::vec3 cr = glm::cross(p1 - p0, p2 - p0);
+                if (glm::length(cr) <= 1e-18f) continue; // вырожденный треугольник
+                for (int c = 0; c < 3; ++c) {
+                    const glm::vec3& p = posList[(size_t)ids[c]];
+                    vertices.push_back(p.x); vertices.push_back(p.y); vertices.push_back(p.z);
+                    if (nids[c] >= 0) {
+                        const glm::vec3& n = normList[(size_t)nids[c]];
+                        normals.push_back(n.x); normals.push_back(n.y); normals.push_back(n.z);
+                    } else {
+                        normals.push_back(0.0f); normals.push_back(0.0f); normals.push_back(0.0f);
+                    }
+                }
+            }
+        }
+    }
+    if (vertices.empty()) return false;
+    repairTriangleNormals(vertices, normals);
+    return !vertices.empty();
+}
+
+// -----------------------------------------------------
+// Stanford .PLY импортёр (ASCII + binary_little_endian + binary_big_endian)
+// -----------------------------------------------------
+bool loadPLY(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals) {
+    vertices.clear();
+    normals.clear();
+    std::ifstream file(filename, std::ios::binary);
+    if (!file.is_open()) return false;
+
+    enum class PlyFmt { Unknown, Ascii, BinLE, BinBE };
+    enum class PlyPropType { Unknown, Char, UChar, Short, UShort, Int, UInt, Float, Double };
+    auto parseType = [](const std::string& t) -> PlyPropType {
+        if (t == "char" || t == "int8") return PlyPropType::Char;
+        if (t == "uchar" || t == "uint8") return PlyPropType::UChar;
+        if (t == "short" || t == "int16") return PlyPropType::Short;
+        if (t == "ushort" || t == "uint16") return PlyPropType::UShort;
+        if (t == "int" || t == "int32") return PlyPropType::Int;
+        if (t == "uint" || t == "uint32") return PlyPropType::UInt;
+        if (t == "float" || t == "float32") return PlyPropType::Float;
+        if (t == "double" || t == "float64") return PlyPropType::Double;
+        return PlyPropType::Unknown;
+    };
+    auto typeSize = [](PlyPropType t) -> size_t {
+        switch (t) {
+            case PlyPropType::Char: case PlyPropType::UChar: return 1;
+            case PlyPropType::Short: case PlyPropType::UShort: return 2;
+            case PlyPropType::Int: case PlyPropType::UInt: case PlyPropType::Float: return 4;
+            case PlyPropType::Double: return 8;
+            default: return 0;
+        }
+    };
+
+    PlyFmt fmt = PlyFmt::Unknown;
+    size_t vCount = 0, fCount = 0;
+    struct VertProp { std::string name; PlyPropType type; };
+    std::vector<VertProp> vProps;
+    PlyPropType faceCntType = PlyPropType::UChar, faceIdxType = PlyPropType::Int;
+    int inElem = 0; // 1 = vertex, 2 = face, 3 = other
+
+    std::string line;
+    if (!std::getline(file, line)) return false;
+    while (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line != "ply") return false;
+
+    bool gotEndHeader = false;
+    while (std::getline(file, line)) {
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream ss(line);
+        std::string kw;
+        ss >> kw;
+        if (kw == "end_header") { gotEndHeader = true; break; }
+        if (kw == "format") {
+            std::string fstr; ss >> fstr;
+            if (fstr == "ascii") fmt = PlyFmt::Ascii;
+            else if (fstr == "binary_little_endian") fmt = PlyFmt::BinLE;
+            else if (fstr == "binary_big_endian") fmt = PlyFmt::BinBE;
+        } else if (kw == "element") {
+            std::string el; size_t cnt = 0;
+            ss >> el >> cnt;
+            if (el == "vertex") { vCount = cnt; inElem = 1; }
+            else if (el == "face") { fCount = cnt; inElem = 2; }
+            else inElem = 3;
+        } else if (kw == "property") {
+            if (inElem == 1) {
+                std::string t, n; ss >> t >> n;
+                PlyPropType pt = parseType(t);
+                if (pt == PlyPropType::Unknown) return false;
+                vProps.push_back({n, pt});
+            } else if (inElem == 2) {
+                std::string t1; ss >> t1;
+                if (t1 == "list") {
+                    std::string ct, it, n; ss >> ct >> it >> n;
+                    faceCntType = parseType(ct);
+                    faceIdxType = parseType(it);
+                }
+            }
+        }
+    }
+    if (!gotEndHeader || fmt == PlyFmt::Unknown || vCount == 0 || fCount == 0) return false;
+    if (vCount > 20000000 || fCount > 40000000) return false;
+
+    int ix = -1, iy = -1, iz = -1, inx = -1, iny = -1, inz = -1;
+    for (int i = 0; i < (int)vProps.size(); ++i) {
+        if (vProps[(size_t)i].name == "x") ix = i;
+        else if (vProps[(size_t)i].name == "y") iy = i;
+        else if (vProps[(size_t)i].name == "z") iz = i;
+        else if (vProps[(size_t)i].name == "nx") inx = i;
+        else if (vProps[(size_t)i].name == "ny") iny = i;
+        else if (vProps[(size_t)i].name == "nz") inz = i;
+    }
+    if (ix < 0 || iy < 0 || iz < 0) return false;
+
+    std::vector<glm::vec3> posList(vCount, glm::vec3(0.0f));
+    std::vector<glm::vec3> normList(vCount, glm::vec3(0.0f));
+    const bool hasVertNorm = (inx >= 0 && iny >= 0 && inz >= 0);
+
+    auto addFace = [&](const std::vector<int>& ids) {
+        if (ids.size() < 3) return;
+        for (size_t k = 1; k + 1 < ids.size(); ++k) {
+            const int tri[3] = { ids[0], ids[k], ids[k + 1] };
+            const glm::vec3& p0 = posList[(size_t)tri[0]];
+            const glm::vec3& p1 = posList[(size_t)tri[1]];
+            const glm::vec3& p2 = posList[(size_t)tri[2]];
+            if (glm::length(glm::cross(p1 - p0, p2 - p0)) <= 1e-18f) continue;
+            for (int c = 0; c < 3; ++c) {
+                const glm::vec3& p = posList[(size_t)tri[c]];
+                vertices.push_back(p.x); vertices.push_back(p.y); vertices.push_back(p.z);
+                if (hasVertNorm) {
+                    const glm::vec3& n = normList[(size_t)tri[c]];
+                    normals.push_back(n.x); normals.push_back(n.y); normals.push_back(n.z);
+                } else {
+                    normals.push_back(0.0f); normals.push_back(0.0f); normals.push_back(0.0f);
+                }
+            }
+        }
+    };
+
+    if (fmt == PlyFmt::Ascii) {
+        for (size_t v = 0; v < vCount; ++v) {
+            if (!std::getline(file, line)) return false;
+            std::istringstream ss(line);
+            for (int p = 0; p < (int)vProps.size(); ++p) {
+                double val = 0.0;
+                if (!(ss >> val)) return false;
+                if (!std::isfinite(val)) val = 0.0;
+                if (p == ix) posList[v].x = (float)val;
+                else if (p == iy) posList[v].y = (float)val;
+                else if (p == iz) posList[v].z = (float)val;
+                else if (p == inx) normList[v].x = (float)val;
+                else if (p == iny) normList[v].y = (float)val;
+                else if (p == inz) normList[v].z = (float)val;
+            }
+        }
+        for (size_t fc = 0; fc < fCount; ++fc) {
+            if (!std::getline(file, line)) break;
+            std::istringstream ss(line);
+            int n = 0;
+            if (!(ss >> n) || n < 3 || n > 128) continue;
+            std::vector<int> ids;
+            ids.reserve((size_t)n);
+            bool ok = true;
+            for (int k = 0; k < n; ++k) {
+                int idx = -1;
+                if (!(ss >> idx) || idx < 0 || idx >= (int)vCount) { ok = false; break; }
+                ids.push_back(idx);
+            }
+            if (ok) addFace(ids);
+        }
+    } else {
+        const bool bigEndian = (fmt == PlyFmt::BinBE);
+        auto readScalar = [&](PlyPropType t, double& out) -> bool {
+            unsigned char buf[8];
+            const size_t sz = typeSize(t);
+            if (sz == 0 || !file.read(reinterpret_cast<char*>(buf), (std::streamsize)sz)) return false;
+            if (bigEndian && sz > 1) std::reverse(buf, buf + sz);
+            switch (t) {
+                case PlyPropType::Char:   { int8_t x;   std::memcpy(&x, buf, 1); out = (double)x; break; }
+                case PlyPropType::UChar:  { uint8_t x;  std::memcpy(&x, buf, 1); out = (double)x; break; }
+                case PlyPropType::Short:  { int16_t x;  std::memcpy(&x, buf, 2); out = (double)x; break; }
+                case PlyPropType::UShort: { uint16_t x; std::memcpy(&x, buf, 2); out = (double)x; break; }
+                case PlyPropType::Int:    { int32_t x;  std::memcpy(&x, buf, 4); out = (double)x; break; }
+                case PlyPropType::UInt:   { uint32_t x; std::memcpy(&x, buf, 4); out = (double)x; break; }
+                case PlyPropType::Float:  { float x;    std::memcpy(&x, buf, 4); out = (double)x; break; }
+                case PlyPropType::Double: { double x;   std::memcpy(&x, buf, 8); out = x; break; }
+                default: return false;
+            }
+            if (!std::isfinite(out)) out = 0.0;
+            return true;
+        };
+        for (size_t v = 0; v < vCount; ++v) {
+            for (int p = 0; p < (int)vProps.size(); ++p) {
+                double val = 0.0;
+                if (!readScalar(vProps[(size_t)p].type, val)) return false;
+                if (p == ix) posList[v].x = (float)val;
+                else if (p == iy) posList[v].y = (float)val;
+                else if (p == iz) posList[v].z = (float)val;
+                else if (p == inx) normList[v].x = (float)val;
+                else if (p == iny) normList[v].y = (float)val;
+                else if (p == inz) normList[v].z = (float)val;
+            }
+        }
+        for (size_t fc = 0; fc < fCount; ++fc) {
+            double cntD = 0.0;
+            if (!readScalar(faceCntType, cntD)) break;
+            const int n = (int)cntD;
+            if (n < 0 || n > 128) break;
+            std::vector<int> ids;
+            ids.reserve((size_t)n);
+            bool ok = true;
+            for (int k = 0; k < n; ++k) {
+                double idxD = -1.0;
+                if (!readScalar(faceIdxType, idxD)) { ok = false; break; }
+                const int idx = (int)idxD;
+                if (idx < 0 || idx >= (int)vCount) ok = false;
+                else ids.push_back(idx);
+            }
+            if (ok && n >= 3) addFace(ids);
+        }
+    }
+    if (vertices.empty()) return false;
+    repairTriangleNormals(vertices, normals);
+    return !vertices.empty();
+}
+
+bool loadMeshAuto(const std::string& filename, std::vector<float>& vertices, std::vector<float>& normals) {
+    const size_t dot = filename.find_last_of('.');
+    std::string ext = (dot == std::string::npos) ? "" : filename.substr(dot);
+    for (char& ch : ext) {
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+    }
+    bool ok = false;
+    if (ext == ".obj") ok = loadOBJ(filename, vertices, normals);
+    else if (ext == ".ply") ok = loadPLY(filename, vertices, normals);
+    else ok = loadSTL(filename, vertices, normals);
+    if (ok) repairTriangleNormals(vertices, normals);
+    return ok;
+}
+
 // =====================================================
 // Запуск диалога на Linux без shell (v1.36.0).
 //
@@ -248,7 +587,7 @@ std::string openFileDialog(void* ownerWindow) {
     HWND owner = (HWND)(ownerWindow ? ownerWindow : g_mainWin32Hwnd);
     if (!owner) owner = GetActiveWindow();
     ofn.hwndOwner = owner;
-    ofn.lpstrFilter = "STL & Study Files (*.stl;*.aerosproj)\0*.stl;*.aerosproj;*.study;*.aero\0STL Files (*.stl)\0*.stl\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFilter = "3D Models & Study (*.stl;*.obj;*.ply;*.aerosproj)\0*.stl;*.obj;*.ply;*.aerosproj;*.study;*.aero\0Model Files (*.stl;*.obj;*.ply)\0*.stl;*.obj;*.ply\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = fileName;
     ofn.nMaxFile = (DWORD)sizeof(fileName);
     ofn.lpstrInitialDir = initialDir;
@@ -265,13 +604,13 @@ std::string openFileDialog(void* ownerWindow) {
         std::string s;
         DialogStatus st = runFileDialog({
             "zenity", "--file-selection",
-            "--file-filter=STL & Study files | *.stl *.STL *.aerosproj *.study *.aero",
+            "--file-filter=3D Models & Study | *.stl *.STL *.obj *.OBJ *.ply *.PLY *.aerosproj *.study *.aero",
             "--file-filter=All files | *",
-            "--title=Open STL Model - Aeros Engine v" AEROS_VERSION_STRING}, s);
+            "--title=Open Model - Aeros Engine v" AEROS_VERSION_STRING}, s);
         if (st == DialogStatus::Ok) return s;
         if (st == DialogStatus::Cancelled) return "";
 
-        st = runFileDialog({"kdialog", "--getopenfilename", ".", "*.stl *.aerosproj | STL & Study Files"}, s);
+        st = runFileDialog({"kdialog", "--getopenfilename", ".", "*.stl *.obj *.ply *.aerosproj | 3D Models & Study Files"}, s);
         if (st == DialogStatus::Ok) return s;
         if (st == DialogStatus::Cancelled) return "";
     }

@@ -643,6 +643,291 @@ extern "C" void cudaReleaseAll() {
     if (g_dVerts) { cudaFree(g_dVerts); g_dVerts = nullptr; g_capVerts = 0; }
     if (g_dNorms) { cudaFree(g_dNorms); g_dNorms = nullptr; g_capNorms = 0; }
     if (g_dDist)  { cudaFree(g_dDist);  g_dDist = nullptr;  g_dDistCount = 0; }
+    cudaLbmShutdown();
+}
+
+// =====================================================
+// CUDA D3Q19 LBM Kernels (v1.46.0)
+// Pull-streaming + Half-way Bounce-Back + BGK/TRT + Smagorinsky LES + Sponge
+// =====================================================
+__constant__ int d_lbmCx[19] = {
+    0,  1,-1, 0, 0, 0, 0,  1,-1, 1,-1,  1,-1, 1,-1,  0, 0, 0, 0
+};
+__constant__ int d_lbmCy[19] = {
+    0,  0, 0, 1,-1, 0, 0,  1,-1,-1, 1,  0, 0, 0, 0,  1,-1, 1,-1
+};
+__constant__ int d_lbmCz[19] = {
+    0,  0, 0, 0, 0, 1,-1,  0, 0, 0, 0,  1,-1,-1, 1,  1,-1,-1, 1
+};
+__constant__ int d_lbmOpp[19] = {
+    0, 2,1,4,3,6,5, 8,7,10,9, 12,11,14,13, 16,15,18,17
+};
+__constant__ float d_lbmW[19] = {
+    1.0f/3.0f,
+    1.0f/18.0f, 1.0f/18.0f, 1.0f/18.0f, 1.0f/18.0f, 1.0f/18.0f, 1.0f/18.0f,
+    1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f,
+    1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f,
+    1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f, 1.0f/36.0f
+};
+
+static float*         g_dLbmF0    = nullptr;
+static float*         g_dLbmF1    = nullptr;
+static unsigned char* g_dLbmSolid = nullptr;
+static float*         g_dLbmRho   = nullptr;
+static float*         g_dLbmUx    = nullptr;
+static float*         g_dLbmUy    = nullptr;
+static float*         g_dLbmUz    = nullptr;
+static size_t         g_dLbmCells = 0;
+
+__device__ __forceinline__ float lbmFeqDev(int q, float rho, float ux, float uy, float uz, float usqr) {
+    const float cu = (float)d_lbmCx[q] * ux + (float)d_lbmCy[q] * uy + (float)d_lbmCz[q] * uz;
+    return d_lbmW[q] * rho * (1.0f + 3.0f * cu + 4.5f * cu * cu - 1.5f * usqr);
+}
+
+__global__ void lbmD3Q19StepKernel(const float* __restrict__ fSrc,
+                                   float* __restrict__ fDst,
+                                   const unsigned char* __restrict__ solid,
+                                   float* __restrict__ outRho,
+                                   float* __restrict__ outUx,
+                                   float* __restrict__ outUy,
+                                   float* __restrict__ outUz,
+                                   int nx, int ny, int nz,
+                                   float tau, float smagC,
+                                   float inUx, float inUy, float inUz,
+                                   int flowAxis, int flowSign,
+                                   int spongeLayers, float spongeStrength,
+                                   int collisionMode, int writeMacro)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t total = (size_t)nx * (size_t)ny * (size_t)nz;
+    if ((size_t)idx >= total) return;
+
+    const int x = idx % nx;
+    const int y = (idx / nx) % ny;
+    const int z = idx / (nx * ny);
+
+    if (solid[idx]) {
+        if (writeMacro) {
+            outRho[idx] = 1.0f;
+            outUx[idx] = 0.0f; outUy[idx] = 0.0f; outUz[idx] = 0.0f;
+        }
+        return;
+    }
+
+    // Pull-streaming + half-way bounce-back on solid neighbors + domain edges
+    float fi[19];
+    for (int q = 0; q < 19; ++q) {
+        const int sx = x - d_lbmCx[q];
+        const int sy = y - d_lbmCy[q];
+        const int sz = z - d_lbmCz[q];
+        if (sx < 0 || sx >= nx || sy < 0 || sy >= ny || sz < 0 || sz >= nz) {
+            // Domain boundary: free-slip/zero-gradient pull from current cell or opp
+            fi[q] = fSrc[(size_t)q * total + idx];
+        } else {
+            const size_t sIdx = ((size_t)sz * (size_t)ny + (size_t)sy) * (size_t)nx + (size_t)sx;
+            if (solid[sIdx]) {
+                fi[q] = fSrc[(size_t)d_lbmOpp[q] * total + idx];
+            } else {
+                fi[q] = fSrc[(size_t)q * total + sIdx];
+            }
+        }
+    }
+
+    // Boundary conditions on inlet / outlet faces along flowAxis
+    const int coord = (flowAxis == 0) ? x : ((flowAxis == 1) ? y : z);
+    const int maxC  = (flowAxis == 0) ? nx : ((flowAxis == 1) ? ny : nz);
+    const bool isInlet  = (flowSign > 0) ? (coord == 0) : (coord == maxC - 1);
+    const bool isOutlet = (flowSign > 0) ? (coord == maxC - 1) : (coord == 0);
+
+    if (isInlet) {
+        const float usqr = inUx * inUx + inUy * inUy + inUz * inUz;
+        for (int q = 0; q < 19; ++q) {
+            const float feq = lbmFeqDev(q, 1.0f, inUx, inUy, inUz, usqr);
+            fi[q] = feq;
+            fDst[(size_t)q * total + idx] = feq;
+        }
+        if (writeMacro) {
+            outRho[idx] = 1.0f;
+            outUx[idx] = inUx; outUy[idx] = inUy; outUz[idx] = inUz;
+        }
+        return;
+    }
+
+    float rho = 0.0f, ux = 0.0f, uy = 0.0f, uz = 0.0f;
+    for (int q = 0; q < 19; ++q) {
+        const float v = fi[q];
+        rho += v;
+        ux  += v * (float)d_lbmCx[q];
+        uy  += v * (float)d_lbmCy[q];
+        uz  += v * (float)d_lbmCz[q];
+    }
+    if (!(rho > 0.5f && rho < 1.5f)) {
+        rho = 1.0f; ux = inUx; uy = inUy; uz = inUz;
+    } else {
+        const float invR = 1.0f / rho;
+        ux *= invR; uy *= invR; uz *= invR;
+    }
+
+    // Clamp velocity for Ma_LB stability (< 0.3), also catches NaN/Inf via negated comparison
+    float usqr = ux * ux + uy * uy + uz * uz;
+    if (!(usqr >= 0.0f && usqr <= 0.09f)) {
+        const float sc = (usqr > 1e-12f && usqr < 1e20f) ? (0.3f / sqrtf(usqr)) : 0.0f;
+        ux *= sc; uy *= sc; uz *= sc;
+        usqr = ux * ux + uy * uy + uz * uz;
+    }
+
+    // Smagorinsky LES effective relaxation time
+    float tauEff = tau;
+    if (smagC > 0.0f) {
+        float Pxx = 0.0f, Pyy = 0.0f, Pzz = 0.0f, Pxy = 0.0f, Pxz = 0.0f, Pyz = 0.0f;
+        for (int q = 0; q < 19; ++q) {
+            const float fneq = fi[q] - lbmFeqDev(q, rho, ux, uy, uz, usqr);
+            const float cx = (float)d_lbmCx[q], cy = (float)d_lbmCy[q], cz = (float)d_lbmCz[q];
+            Pxx += cx * cx * fneq; Pyy += cy * cy * fneq; Pzz += cz * cz * fneq;
+            Pxy += cx * cy * fneq; Pxz += cx * cz * fneq; Pyz += cy * cz * fneq;
+        }
+        const float Qmag = sqrtf(2.0f * (Pxx*Pxx + Pyy*Pyy + Pzz*Pzz + 2.0f*(Pxy*Pxy + Pxz*Pxz + Pyz*Pyz)));
+        const float Cs2 = smagC * smagC;
+        tauEff = 0.5f * (tau + sqrtf(tau * tau + 18.0f * Cs2 * Qmag / rho));
+        if (tauEff < 0.502f) tauEff = 0.502f;
+        if (tauEff > 5.0f)   tauEff = 5.0f;
+    }
+
+    // Outlet sponge damping layer
+    if (spongeLayers > 0 && spongeStrength > 0.0f) {
+        const int distFromOut = (flowSign > 0) ? (maxC - 1 - coord) : coord;
+        if (distFromOut < spongeLayers) {
+            const float s = 1.0f - (float)distFromOut / (float)spongeLayers;
+            tauEff = tauEff + spongeStrength * s * s * 0.5f;
+        }
+    }
+
+    const float omegaPlus = 1.0f / tauEff;
+    // TRT magic Lambda = 3/16 -> omegaMinus
+    const float omegaMinus = (collisionMode == 1)
+        ? (1.0f / (0.5f + (3.0f / 16.0f) / fmaxf(1e-4f, tauEff - 0.5f)))
+        : omegaPlus;
+
+    float feqArr[19];
+    for (int q = 0; q < 19; ++q) {
+        feqArr[q] = lbmFeqDev(q, rho, ux, uy, uz, usqr);
+    }
+
+    if (collisionMode == 1) {
+        for (int q = 0; q < 19; ++q) {
+            const int qo = d_lbmOpp[q];
+            const float fPlus  = 0.5f * (fi[q] + fi[qo]);
+            const float fMinus = 0.5f * (fi[q] - fi[qo]);
+            const float feqPlus  = 0.5f * (feqArr[q] + feqArr[qo]);
+            const float feqMinus = 0.5f * (feqArr[q] - feqArr[qo]);
+            float fn = fi[q] - omegaPlus * (fPlus - feqPlus) - omegaMinus * (fMinus - feqMinus);
+            if (isOutlet) fn = 0.5f * fn + 0.5f * lbmFeqDev(q, 1.0f, ux, uy, uz, usqr);
+            fDst[(size_t)q * total + idx] = fn;
+        }
+    } else {
+        for (int q = 0; q < 19; ++q) {
+            float fn = fi[q] - omegaPlus * (fi[q] - feqArr[q]);
+            if (isOutlet) fn = 0.5f * fn + 0.5f * lbmFeqDev(q, 1.0f, ux, uy, uz, usqr);
+            fDst[(size_t)q * total + idx] = fn;
+        }
+    }
+
+    if (writeMacro) {
+        outRho[idx] = rho;
+        outUx[idx] = ux; outUy[idx] = uy; outUz[idx] = uz;
+    }
+}
+
+extern "C" void cudaLbmShutdown() {
+    if (g_dLbmF0)    { cudaFree(g_dLbmF0);    g_dLbmF0 = nullptr; }
+    if (g_dLbmF1)    { cudaFree(g_dLbmF1);    g_dLbmF1 = nullptr; }
+    if (g_dLbmSolid) { cudaFree(g_dLbmSolid); g_dLbmSolid = nullptr; }
+    if (g_dLbmRho)   { cudaFree(g_dLbmRho);   g_dLbmRho = nullptr; }
+    if (g_dLbmUx)    { cudaFree(g_dLbmUx);    g_dLbmUx = nullptr; }
+    if (g_dLbmUy)    { cudaFree(g_dLbmUy);    g_dLbmUy = nullptr; }
+    if (g_dLbmUz)    { cudaFree(g_dLbmUz);    g_dLbmUz = nullptr; }
+    g_dLbmCells = 0;
+}
+
+extern "C" int cudaLbmAvailable() {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    CudaBackendInfo info;
+    cudaProbeBackend(&info);
+    cached = info.usable ? 1 : 0;
+    return cached;
+}
+
+extern "C" int cudaLbmInit(const unsigned char* solidMask, const float* fInit, const CudaLbmConfig* cfg) {
+    if (!solidMask || !fInit || !cfg) return 0;
+    const size_t total = (size_t)cfg->nx * (size_t)cfg->ny * (size_t)cfg->nz;
+    if (total == 0) return 0;
+    if (!cudaLbmAvailable()) return 0;
+
+    cudaLbmShutdown();
+    auto fail = [&](cudaError_t e, const char* file, int line) -> int {
+        cudaRecordErrorAt(e, file, line);
+        cudaLbmShutdown();
+        return 0;
+    };
+
+    cudaError_t e;
+    if ((e = cudaMalloc(&g_dLbmF0,    19 * total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmF1,    19 * total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmSolid, total * sizeof(unsigned char))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmRho,   total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmUx,    total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmUy,    total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMalloc(&g_dLbmUz,    total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
+
+    if ((e = cudaMemcpy(g_dLbmF0, fInit, 19 * total * sizeof(float), cudaMemcpyHostToDevice)) != cudaSuccess)
+        return fail(e, __FILE__, __LINE__);
+    if ((e = cudaMemcpy(g_dLbmSolid, solidMask, total * sizeof(unsigned char), cudaMemcpyHostToDevice)) != cudaSuccess)
+        return fail(e, __FILE__, __LINE__);
+    g_dLbmCells = total;
+    return 1;
+}
+
+extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
+                           float* outRho, float* outUx, float* outUy, float* outUz) {
+    if (!cfg || steps <= 0 || g_dLbmCells == 0 || !g_dLbmF0 || !g_dLbmF1) return 0;
+    const size_t total = (size_t)cfg->nx * (size_t)cfg->ny * (size_t)cfg->nz;
+    if (total != g_dLbmCells) return 0;
+
+    const int bs = 256;
+    const int nb = (int)((total + (size_t)bs - 1) / (size_t)bs);
+    for (int s = 0; s < steps; ++s) {
+        const int writeMacro = (s == steps - 1 && outRho && outUx && outUy && outUz) ? 1 : 0;
+        lbmD3Q19StepKernel<<<nb, bs>>>(
+            g_dLbmF0, g_dLbmF1, g_dLbmSolid,
+            g_dLbmRho, g_dLbmUx, g_dLbmUy, g_dLbmUz,
+            cfg->nx, cfg->ny, cfg->nz,
+            cfg->tau, cfg->smagorinskyC,
+            cfg->inUx, cfg->inUy, cfg->inUz,
+            cfg->flowAxis, cfg->flowSign,
+            cfg->spongeLayers, cfg->spongeStrength,
+            cfg->collisionMode, writeMacro);
+        cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            cudaRecordErrorAt(e, __FILE__, __LINE__);
+            cudaLbmShutdown();
+            return 0;
+        }
+        float* tmp = g_dLbmF0; g_dLbmF0 = g_dLbmF1; g_dLbmF1 = tmp;
+    }
+
+    if (outRho && outUx && outUy && outUz) {
+        cudaError_t e;
+        if ((e = cudaMemcpy(outRho, g_dLbmRho, total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+            (e = cudaMemcpy(outUx,  g_dLbmUx,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+            (e = cudaMemcpy(outUy,  g_dLbmUy,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+            (e = cudaMemcpy(outUz,  g_dLbmUz,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess) {
+            cudaRecordErrorAt(e, __FILE__, __LINE__);
+            cudaLbmShutdown();
+            return 0;
+        }
+    }
+    return 1;
 }
 
 

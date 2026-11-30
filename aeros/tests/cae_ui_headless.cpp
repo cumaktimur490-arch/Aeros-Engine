@@ -45,6 +45,10 @@ extern "C" double glfwGetTime(void) { static double t = 0.0; return (t += 1.0 / 
 extern "C" void setVoxelData(const int*, const float*, int, int, int, float, float, float,
                              float, float, float) {}
 extern "C" int cudaConsumeError(char* buf, int sz) { if (buf && sz > 0) buf[0] = 0; return 0; }
+extern "C" int cudaLbmAvailable() { return 0; }
+extern "C" int cudaLbmInit(const unsigned char*, const float*, const CudaLbmConfig*) { return 0; }
+extern "C" int cudaLbmStep(int, const CudaLbmConfig*, float*, float*, float*, float*) { return 0; }
+extern "C" void cudaLbmShutdown() {}
 // загрузка STL живёт в model.cpp и требует OpenGL: в стенде модели нет
 bool loadModel(const std::string& path) { (void)path; return false; }
 // v1.34.0 — демо-тела тоже живут в model.cpp; в стенде они не загружаются.
@@ -1401,6 +1405,21 @@ int main(int argc, char** argv) {
                   aeroui::pngIconSlot(aeroui::IconKind::Eye, false) == 18 &&
                   aeroui::pngIconSlot(aeroui::IconKind::Spreadsheet, true) == 17,
                   "pngIconSlot отображает все IconKind и состояние EyeOff");
+
+            // Асинхронный неблокирующий решатель МКЭ + CFD->FEM FSI в оболочке
+            makeSolvedTensionBar();
+            check(caeApplyCfdPressureToFem() && studyProject().cfdLoadsApplied &&
+                  studyProject().cfdNodalForces.size() == (size_t)caeMesh().nodeCount * 3,
+                  "caeApplyCfdPressureToFem переносит давление CFD на узлы МКЭ");
+            check(caeSolveStartAsync(false), "caeSolveStartAsync запускает фоновый расчёт МКЭ");
+            for (int w = 0; w < 200; ++w) {
+                caePollAsyncSolve();
+                if (!caeAsyncSolve().running.load() && !caeAsyncSolve().finished.load()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            caePollAsyncSolve();
+            check(studyProject().results.valid && studyProject().status == StudySolveStatus::Converged,
+                  "caeSolveStartAsync + caePollAsyncSolve завершает расчёт без блокировки UI");
         }
 
         // Восстановим тему 0 по умолчанию

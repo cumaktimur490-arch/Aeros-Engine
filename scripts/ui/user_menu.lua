@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Aeros Engine — User-Editable UI & Presets Script (Lua 5.4)
--- Edit this file while Aeros Engine is running, then click "Reload Lua UI"
--- (or press Ctrl+F9 / Scripts -> Reload Lua UI) to apply changes live.
+-- Edit and save this file while Aeros Engine is running: Auto-reload applies
+-- changes within ~0.5 s (or press Ctrl+F9 / Scripts -> Reload Lua UI).
 --
 -- Physics safety:
 --   * aeros.set(key, val) clamps every value to its validated [min, max] range.
@@ -15,6 +15,9 @@ local PRESETS = {
     { name = "Sport Track (250 km/h)",       speed = 69.44,  elev = 0.0, azim = 0.0,  sliceRes = 160 },
     { name = "Hypercar Max (500 km/h)",      speed = 138.89, elev = 0.0, azim = 0.0,  sliceRes = 192 },
 }
+
+local probe_x, probe_y, probe_z = 0.0, 0.2, 0.0
+local probe_hist = {}
 
 local function apply_preset(p)
     aeros.set("flowSpeed", p.speed)
@@ -106,6 +109,33 @@ function on_draw_panel()
         ui.settingCheckbox("aeroShowSlice", "Show CFD Slice")
         ui.sameLine()
         ui.settingCheckbox("showStreamlines", "Show Streamlines")
+    end
+
+    ui.spacing()
+    if ui.section("Point Probe (aeros.probe)", false) then
+        probe_x = ui.sliderFloat("Probe X (m)", probe_x, -5.0, 5.0, "%.2f")
+        probe_y = ui.sliderFloat("Probe Y (m)", probe_y, -5.0, 5.0, "%.2f")
+        probe_z = ui.sliderFloat("Probe Z (m)", probe_z, -5.0, 5.0, "%.2f")
+        local s = aeros.probe(probe_x, probe_y, probe_z)
+        table.insert(probe_hist, s.speed or 0.0)
+        if #probe_hist > 48 then table.remove(probe_hist, 1) end
+
+        if ui.beginTable("##luaProbeTbl", 2, true) then
+            ui.tableSetupColumn("Metric", 130)
+            ui.tableSetupColumn("Value", 130)
+            ui.tableHeadersRow()
+            ui.tableNextRow()
+            ui.tableNextColumn(); ui.text("|V| (m/s)")
+            ui.tableNextColumn(); ui.text(string.format("%.2f (M %.3f)", s.speed or 0, s.mach or 0))
+            ui.tableNextRow()
+            ui.tableNextColumn(); ui.text("p / Cp")
+            ui.tableNextColumn(); ui.text(string.format("%.1f Pa / %.3f", s.p or 0, s.cp or 0))
+            ui.tableNextRow()
+            ui.tableNextColumn(); ui.text("Vorticity")
+            ui.tableNextColumn(); ui.text(string.format("%.2f 1/s", s.vort or 0))
+            ui.endTable()
+        end
+        ui.plotLines("|V| history", probe_hist, 48)
     end
 
     ui.spacing()

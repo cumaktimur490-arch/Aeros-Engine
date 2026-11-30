@@ -1725,6 +1725,83 @@ int main() {
                   std::strcmp(uiBottomTabName(4), "Журнал") == 0,
                   "вкладки названы: сообщения / сходимость / графики / результаты / журнал");
         }
+        // --- Модальный анализ, CFD->FEM FSI и отмена расчёта (v1.46.0) ---
+        {
+            const int ex = 12, ey = 4, ez = 4;
+            std::vector<int> occ((size_t)(ex * ey * ez), 1);
+            FemMesh m;
+            const double L = 1.0, H = 0.1, W = 0.1;
+            femMeshBuildFromVoxels(m, occ, ex, ey, ez, 0.0f, 0.0f, 0.0f,
+                                   (float)L, (float)H, (float)W, ex, 0, 7850.0);
+            check(m.built && m.elemCount > 0, "сетка балки для модального анализа построена");
+
+            StudyProject pr;
+            pr.geometryLoaded = true;
+            pr.geomMinX = 0; pr.geomMaxX = L;
+            pr.geomMinY = 0; pr.geomMaxY = H;
+            pr.geomMinZ = 0; pr.geomMaxZ = W;
+            pr.analysis = StudyAnalysis::Modal;
+            pr.solver.modalModes = 3;
+            pr.solver.relTolerance = 1e-8;
+            StudyLoad fix;
+            fix.name = "Защемление";
+            fix.kind = StudyBCKind::Fixed;
+            fix.region = studyFaceRegion(pr, 0, false, "X-");
+            pr.loads.push_back(fix);
+
+            std::vector<StudyIssue> iss = studyValidate(pr);
+            bool hasErr = false;
+            for (const StudyIssue& it : iss) if (it.level == StudyNodeState::Error) hasErr = true;
+            check(!hasErr, "постановка модального анализа проходит studyValidate без ошибок");
+
+            StudyResults mres;
+            std::string merr;
+            const bool mok = femSolveModal(m, pr, mres, merr);
+            check(mok && mres.valid && mres.modalFrequenciesHz.size() == 3,
+                  "модальный решатель возвращает 3 собственные частоты");
+            // Аналитика Эйлера-Бернулли для консольной балки:
+            // f1 = (1.8751^2 / (2*pi*L^2)) * sqrt(E*I / (rho*A))
+            const double E = pr.material().youngE, rho = pr.material().density;
+            const double I = W * H * H * H / 12.0, A = W * H;
+            const double f1_eb = (1.8751 * 1.8751 / (2.0 * 3.14159265358979 * L * L)) * std::sqrt(E * I / (rho * A));
+            const double f0 = mres.modalFrequenciesHz[0];
+            const double f1 = mres.modalFrequenciesHz[1];
+            const double f2 = mres.modalFrequenciesHz[2];
+            std::printf("  [modal] f1=%.2f Hz (Euler-Bernoulli %.2f Hz), f2=%.2f Hz, f3=%.2f Hz\n",
+                        f0, f1_eb, f1, f2);
+            check(f0 > 10.0 && f0 <= f1 + 1e-6 && f1 <= f2 + 1e-6,
+                  "собственные частоты положительны и отсортированы по возрастанию");
+            check(f0 > 0.7 * f1_eb && f0 < 1.5 * f1_eb,
+                  "первая собственная частота консольной балки согласуется с теорией Эйлера-Бернулли");
+            check(mres.ux.size() == (size_t)m.nodeCount && mres.maxDisplacement > 0.99,
+                  "первая форма колебаний нормирована и записана в поля перемещений");
+
+            // CFD -> FEM FSI: распределённые узловые силы + проверка равновесия
+            pr.analysis = StudyAnalysis::LinearStatic;
+            pr.cfdLoadsApplied = true;
+            pr.cfdNodalForces.assign((size_t)m.nodeCount * 3, 0.0);
+            for (const FemMesh::Face& fc : m.faces) {
+                if (fc.nx > 0.5) {
+                    const double w = -1000.0 * fc.area * 0.25; // давление 1000 Па в -X
+                    for (int q = 0; q < 4; ++q) {
+                        pr.cfdNodalForces[(size_t)fc.nodes[q] * 3 + 0] += w;
+                    }
+                }
+            }
+            StudyResults fres; std::string ferr;
+            check(femSolveLinearStatic(m, pr, fres, ferr) && fres.valid,
+                  "линейная статика с FSI-давлением CFD сходится");
+            check(fres.appliedLoadSum > 5.0 && fres.maxDisplacement > 0.0,
+                  "FSI-давление CFD создаёт ненулевую нагрузку и деформацию");
+
+            // Проверка отмены расчёта через cancelFlag
+            std::atomic<bool> cancel(true);
+            StudyResults cres; std::string cerr;
+            const bool cok = femSolveLinearStatic(m, pr, cres, cerr, &cancel, nullptr);
+            check(!cok && cres.status == StudySolveStatus::Error &&
+                  cerr.find("отменён") != std::string::npos,
+                  "cancelFlag корректно прерывает расчёт МКЭ");
+        }
     }
 
     std::printf("\n=== CAE: проверок %d, провалов %d — %s ===\n",

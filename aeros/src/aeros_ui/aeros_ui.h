@@ -344,6 +344,8 @@ public:
     bool inputText(const char* label, char* buf, size_t bufSize);
     bool combo(const char* label, int* currentItem, const char* const items[], int itemsCount);
     bool colorEdit3(const char* label, float colRGB[3]);
+    void plotLines(const char* label, const float* values, int count,
+                   float scaleMin = 0.0f, float scaleMax = 0.0f, float height = 60.0f);
 
     // Menus, popups, tooltips
     bool beginMenuBar(const Rect& barRect);

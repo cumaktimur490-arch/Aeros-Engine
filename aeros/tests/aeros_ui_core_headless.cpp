@@ -6,12 +6,14 @@
 #include "aeros_ui/aeros_ui.h"
 #include "aeros_ui/aeros_ui_lua.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 static int g_checks = 0;
@@ -204,6 +206,18 @@ int main() {
         inf.fps = 60.0f;
         return inf;
     };
+    br.probePoint = [&](float x, float y, float z) {
+        aerosui::ProbeSample s;
+        s.vx = 30.0f + x * 0.5f;
+        s.vy = y * 0.1f;
+        s.vz = z * 0.1f;
+        s.speed = std::sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz);
+        s.pressurePa = 120.0f;
+        s.cp = 0.22f;
+        s.vorticity = 4.5f;
+        s.mach = s.speed / 340.3f;
+        return s;
+    };
     br.logInfo = [&](const std::string& m) { logs.push_back(m); };
     lua.setBridge(std::move(br));
 
@@ -215,7 +229,8 @@ int main() {
         local ok3, c3 = aeros.set("flowSpeed", 0.0 / 0.0)
         aeros.set("flowSpeed", 138.89)
         aeros.action("streamlines_rebuild")
-        aeros.log("sandbox=" .. tostring(sandbox_ok) .. " c1=" .. tostring(c1) .. " c2=" .. tostring(c2) .. " c3=" .. tostring(c3))
+        local pr = aeros.probe(2.0, 0.0, 0.0)
+        aeros.log("sandbox=" .. tostring(sandbox_ok) .. " c1=" .. tostring(c1) .. " c2=" .. tostring(c2) .. " c3=" .. tostring(c3) .. " pv=" .. string.format("%.1f", pr.vx))
         function on_draw_menu()
             if ui.beginMenu("Presets") then
                 ui.menuItem("Hypercar")
@@ -226,6 +241,16 @@ int main() {
             ui.text("Lua panel OK")
             ui.settingSlider("flowSpeed", "Flow Speed", 0.0, 150.0, "%.2f")
             ui.settingCheckbox("aeroShowSlice", "Show Slice")
+            if ui.beginTable("##ltbl", 2, true) then
+                ui.tableSetupColumn("K", 80)
+                ui.tableSetupColumn("V", 80)
+                ui.tableHeadersRow()
+                ui.tableNextRow()
+                ui.tableNextColumn(); ui.text("Mach")
+                ui.tableNextColumn(); ui.text(string.format("%.3f", pr.mach))
+                ui.endTable()
+            end
+            ui.plotLines("Speed", {10.0, 20.0, 31.0, 25.0}, 40)
         end
     )LUA";
 
@@ -235,8 +260,9 @@ int main() {
           "Lua VM excludes os/io/package/debug/dofile/loadfile");
     check(!logs.empty() && logs.back().find("c1=1000") != std::string::npos &&
           logs.back().find("c2=0") != std::string::npos &&
-          logs.back().find("c3=2") != std::string::npos,
-          "aeros.set clamps out-of-range values and replaces NaN with default");
+          logs.back().find("c3=2") != std::string::npos &&
+          logs.back().find("pv=31.0") != std::string::npos,
+          "aeros.set clamps out-of-range values, rejects NaN, and aeros.probe returns flow sample");
     check(std::fabs(settings["flowSpeed"].val - 138.89) < 1e-4,
           "Valid Lua aeros.set updates bound setting");
     check(!actions.empty() && actions[0] == "streamlines_rebuild",
@@ -292,6 +318,29 @@ int main() {
     check(lua.loadFile("../../scripts/ui/user_menu.lua"),
           "Reloading valid user_menu.lua clears error state");
     check(!lua.hasError(), "Error cleared after successful reload");
+
+    // Auto-reload polling test using a temp Lua file on disk
+    {
+        const char* tmpLua = "/tmp/aeros_auto_reload_test.lua";
+        {
+            std::FILE* f = std::fopen(tmpLua, "w");
+            if (f) { std::fputs("aeros.log('auto_v1')\n", f); std::fclose(f); }
+        }
+        check(lua.loadFile(tmpLua), "Temp Lua script loads for auto-reload test");
+        bool relOk = false;
+        check(!lua.pollAutoReload(10.0, &relOk), "pollAutoReload skips unchanged file");
+        // Overwrite with slightly newer mtime
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        {
+            std::FILE* f = std::fopen(tmpLua, "w");
+            if (f) { std::fputs("aeros.log('auto_v2')\n", f); std::fclose(f); }
+        }
+        const bool reloaded = lua.pollAutoReload(11.0, &relOk);
+        check(reloaded && relOk, "pollAutoReload detects file edit and reloads cleanly");
+        check(!logs.empty() && logs.back() == "auto_v2",
+              "Auto-reloaded script executes updated code");
+        std::remove(tmpLua);
+    }
 
     std::printf("AerosUI headless: %d/%d checks passed\n", g_checks - g_fail, g_checks);
     return (g_fail == 0) ? 0 : 1;

@@ -244,6 +244,7 @@ extern bool aeroShowMemoryUsage;
 
 // --- Screenshot & Export ---
 extern bool aeroScreenshotRequested;
+extern bool aeroCleanScreenshotRequested;
 extern bool aeroCSVExportRequested;
 extern std::string aeroLastScreenshotPath;
 extern std::string aeroLastCSVPath;

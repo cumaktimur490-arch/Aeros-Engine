@@ -19,7 +19,7 @@ inline Kind classify(const std::string& path) {
     for (char& ch : ext) {
         if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
     }
-    if (ext == ".stl") return Kind::Model;
+    if (ext == ".stl" || ext == ".obj" || ext == ".ply") return Kind::Model;
     if (ext == ".aerosproj" || ext == ".study" || ext == ".aero") return Kind::Study;
     return Kind::Unknown;
 }
