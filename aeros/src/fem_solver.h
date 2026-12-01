@@ -358,9 +358,6 @@ inline int femPCG(const FemOperator& op,
     double* invD = sc.invDiag.data();
 
     double fnorm2 = 0.0;
-    #ifdef _OPENMP
-    #pragma omp parallel for schedule(static) reduction(+:fnorm2)
-    #endif
     for (int i = 0; i < n; ++i) {
         fnorm2 += f[i] * f[i];
         invD[i] = (!fixed[i] && st.jacobiPrecond && diag[i] > 0.0) ? (1.0 / diag[i]) : (fixed[i] ? 0.0 : 1.0);
@@ -370,9 +367,6 @@ inline int femPCG(const FemOperator& op,
 
     op.apply(u, sc.Kp);                       // Kp = K*u0
     double rz = 0.0, rn0 = 0.0;
-    #ifdef _OPENMP
-    #pragma omp parallel for schedule(static) reduction(+:rz,rn0)
-    #endif
     for (int i = 0; i < n; ++i) {
         const double ri = fixed[i] ? 0.0 : (f[i] - Kp[i]);
         const double zi = ri * invD[i];
@@ -395,17 +389,11 @@ inline int femPCG(const FemOperator& op,
         if (finalRel <= tol) { converged = true; break; }
         op.apply(sc.p, sc.Kp);
         double pKp = 0.0;
-        #ifdef _OPENMP
-        #pragma omp parallel for schedule(static) reduction(+:pKp)
-        #endif
         for (int i = 0; i < n; ++i) pKp += p[i] * Kp[i];
         if (!(pKp > 0.0)) break;           // вырождение: дальше идти некуда
         const double alpha = rz / pKp;
         if (!std::isfinite(alpha)) break;
         double rzNew = 0.0, rn = 0.0;
-        #ifdef _OPENMP
-        #pragma omp parallel for schedule(static) reduction(+:rzNew,rn)
-        #endif
         for (int i = 0; i < n; ++i) {
             if (fixed[i]) { r[i] = 0.0; z[i] = 0.0; continue; }
             u[i] += alpha * p[i];
@@ -422,9 +410,6 @@ inline int femPCG(const FemOperator& op,
         if (!(rzNew > 0.0) || !std::isfinite(rzNew)) break;
         const double beta = rzNew / (rz > 0.0 ? rz : 1.0);
         rz = rzNew;
-        #ifdef _OPENMP
-        #pragma omp parallel for schedule(static)
-        #endif
         for (int i = 0; i < n; ++i) p[i] = fixed[i] ? 0.0 : (z[i] + beta * p[i]);
     }
     if (finalRel <= tol) converged = true;
