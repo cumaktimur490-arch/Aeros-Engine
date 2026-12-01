@@ -22,6 +22,8 @@
 #include "potential_flow.h"
 #include "debug_log.h"
 #include "vtk_export.h"
+#include "png_writer.h"
+#include "aero_polar.h"
 #include <cmath>
 #include <cstdio>
 #ifdef _OPENMP
@@ -792,6 +794,67 @@ int main() {
         std::remove("/tmp/aeros_test_line.csv");
         std::remove("/tmp/aeros_test_field.vti");
         std::remove("/tmp/aeros_test_surface.vtp");
+
+        // v1.47.0: Бинарный Base64 VTK (.vti / .vtp), PNG writer и авто-поляра Cl/Cd(alpha)
+        check(exportLbmVtiBinary("/tmp/aeros_test_field_bin.vti"), "экспорт поля LBM в бинарный Base64 .vti");
+        {
+            std::ifstream vf("/tmp/aeros_test_field_bin.vti");
+            std::string line, content;
+            while (std::getline(vf, line)) content += line + "\n";
+            check(content.find("format=\"binary\"") != std::string::npos &&
+                  content.find("header_type=\"UInt32\"") != std::string::npos,
+                  "бинарный .vti содержит format=\"binary\" и header_type=\"UInt32\"");
+        }
+        check(exportSurfaceVtpBinary("/tmp/aeros_test_surface_bin.vtp"), "экспорт поверхности в бинарный Base64 .vtp");
+        {
+            std::ifstream sf("/tmp/aeros_test_surface_bin.vtp");
+            std::string line, content;
+            while (std::getline(sf, line)) content += line + "\n";
+            check(content.find("format=\"binary\"") != std::string::npos &&
+                  content.find("<Polys>") != std::string::npos,
+                  "бинарный .vtp содержит format=\"binary\" и <Polys>");
+        }
+        {
+            std::vector<unsigned char> img(4u * 3u * 4u, 0u);
+            for (size_t i = 0; i < 12; ++i) {
+                img[i*4 + 0] = (unsigned char)(i * 20);
+                img[i*4 + 1] = 128;
+                img[i*4 + 2] = 255;
+                img[i*4 + 3] = 255;
+            }
+            check(aeros_png::writePNG_RGBA("/tmp/aeros_test_shot.png", 4, 3, img.data(), true),
+                  "aeros_png::writePNG_RGBA записывает PNG");
+            std::ifstream pf("/tmp/aeros_test_shot.png", std::ios::binary);
+            std::string pbytes((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
+            const bool sigOk = pbytes.size() > 40 &&
+                               (unsigned char)pbytes[0] == 137 && pbytes[1] == 'P' &&
+                               pbytes[2] == 'N' && pbytes[3] == 'G' &&
+                               pbytes.find("IHDR") != std::string::npos &&
+                               pbytes.find("IDAT") != std::string::npos &&
+                               pbytes.find("IEND") != std::string::npos;
+            check(sigOk, "PNG содержит корректную сигнатуру и чанки IHDR/IDAT/IEND");
+        }
+        {
+            AeroPolarConfig pcfg;
+            pcfg.alphaMin = -4.0f;
+            pcfg.alphaMax =  4.0f;
+            pcfg.alphaStep = 4.0f;
+            pcfg.maxStepsPerAlpha = 20;
+            pcfg.stepChunk = 10;
+            pcfg.resetEachAngle = true;
+            const bool polarOk = aeroPolarRunHeadless(pcfg);
+            const auto& pts = aeroPolarState().points;
+            check(polarOk && pts.size() == 3 &&
+                  std::fabs(pts[0].alphaDeg - (-4.0f)) < 1e-3f &&
+                  std::fabs(pts[2].alphaDeg -   4.0f)  < 1e-3f &&
+                  std::isfinite(pts[1].cd) && std::isfinite(pts[1].cl),
+                  "авто-поляра собирает 3 точки (-4, 0, +4 град) с конечными Cd и Cl");
+            check(exportAeroPolarCSV("/tmp/aeros_test_polar.csv", pts), "экспорт поляры в CSV");
+        }
+        std::remove("/tmp/aeros_test_field_bin.vti");
+        std::remove("/tmp/aeros_test_surface_bin.vtp");
+        std::remove("/tmp/aeros_test_shot.png");
+        std::remove("/tmp/aeros_test_polar.csv");
 
         shutdownLBM();
     }

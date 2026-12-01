@@ -677,6 +677,10 @@ static float*         g_dLbmRho   = nullptr;
 static float*         g_dLbmUx    = nullptr;
 static float*         g_dLbmUy    = nullptr;
 static float*         g_dLbmUz    = nullptr;
+static float*         g_hPinRho   = nullptr;
+static float*         g_hPinUx    = nullptr;
+static float*         g_hPinUy    = nullptr;
+static float*         g_hPinUz    = nullptr;
 static size_t         g_dLbmCells = 0;
 
 __device__ __forceinline__ float lbmFeqDev(int q, float rho, float ux, float uy, float uz, float usqr) {
@@ -698,13 +702,12 @@ __global__ void lbmD3Q19StepKernel(const float* __restrict__ fSrc,
                                    int spongeLayers, float spongeStrength,
                                    int collisionMode, int writeMacro)
 {
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    const int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    const int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    const int z = (int)(blockIdx.z * blockDim.z + threadIdx.z);
+    if (x >= nx || y >= ny || z >= nz) return;
     const size_t total = (size_t)nx * (size_t)ny * (size_t)nz;
-    if ((size_t)idx >= total) return;
-
-    const int x = idx % nx;
-    const int y = (idx / nx) % ny;
-    const int z = idx / (nx * ny);
+    const int idx = (z * ny + y) * nx + x;
 
     if (solid[idx]) {
         if (writeMacro) {
@@ -839,6 +842,10 @@ __global__ void lbmD3Q19StepKernel(const float* __restrict__ fSrc,
 }
 
 extern "C" void cudaLbmShutdown() {
+    if (g_hPinRho)   { cudaFreeHost(g_hPinRho);   g_hPinRho = nullptr; }
+    if (g_hPinUx)    { cudaFreeHost(g_hPinUx);    g_hPinUx = nullptr; }
+    if (g_hPinUy)    { cudaFreeHost(g_hPinUy);    g_hPinUy = nullptr; }
+    if (g_hPinUz)    { cudaFreeHost(g_hPinUz);    g_hPinUz = nullptr; }
     if (g_dLbmF0)    { cudaFree(g_dLbmF0);    g_dLbmF0 = nullptr; }
     if (g_dLbmF1)    { cudaFree(g_dLbmF1);    g_dLbmF1 = nullptr; }
     if (g_dLbmSolid) { cudaFree(g_dLbmSolid); g_dLbmSolid = nullptr; }
@@ -880,6 +887,18 @@ extern "C" int cudaLbmInit(const unsigned char* solidMask, const float* fInit, c
     if ((e = cudaMalloc(&g_dLbmUy,    total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
     if ((e = cudaMalloc(&g_dLbmUz,    total * sizeof(float))) != cudaSuccess) return fail(e, __FILE__, __LINE__);
 
+    // Optional pinned host buffers for faster PCIe DeviceToHost transfers
+    if (cudaHostAlloc(&g_hPinRho, total * sizeof(float), cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostAlloc(&g_hPinUx,  total * sizeof(float), cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostAlloc(&g_hPinUy,  total * sizeof(float), cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostAlloc(&g_hPinUz,  total * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+        if (g_hPinRho) { cudaFreeHost(g_hPinRho); g_hPinRho = nullptr; }
+        if (g_hPinUx)  { cudaFreeHost(g_hPinUx);  g_hPinUx = nullptr; }
+        if (g_hPinUy)  { cudaFreeHost(g_hPinUy);  g_hPinUy = nullptr; }
+        if (g_hPinUz)  { cudaFreeHost(g_hPinUz);  g_hPinUz = nullptr; }
+        cudaGetLastError(); // clear non-fatal pinned allocation status
+    }
+
     if ((e = cudaMemcpy(g_dLbmF0, fInit, 19 * total * sizeof(float), cudaMemcpyHostToDevice)) != cudaSuccess)
         return fail(e, __FILE__, __LINE__);
     if ((e = cudaMemcpy(g_dLbmSolid, solidMask, total * sizeof(unsigned char), cudaMemcpyHostToDevice)) != cudaSuccess)
@@ -894,11 +913,13 @@ extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
     const size_t total = (size_t)cfg->nx * (size_t)cfg->ny * (size_t)cfg->nz;
     if (total != g_dLbmCells) return 0;
 
-    const int bs = 256;
-    const int nb = (int)((total + (size_t)bs - 1) / (size_t)bs);
+    const dim3 block(8, 8, 4);
+    const dim3 grid((unsigned int)((cfg->nx + 7) / 8),
+                    (unsigned int)((cfg->ny + 7) / 8),
+                    (unsigned int)((cfg->nz + 3) / 4));
     for (int s = 0; s < steps; ++s) {
         const int writeMacro = (s == steps - 1 && outRho && outUx && outUy && outUz) ? 1 : 0;
-        lbmD3Q19StepKernel<<<nb, bs>>>(
+        lbmD3Q19StepKernel<<<grid, block>>>(
             g_dLbmF0, g_dLbmF1, g_dLbmSolid,
             g_dLbmRho, g_dLbmUx, g_dLbmUy, g_dLbmUz,
             cfg->nx, cfg->ny, cfg->nz,
@@ -918,10 +939,23 @@ extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
 
     if (outRho && outUx && outUy && outUz) {
         cudaError_t e;
-        if ((e = cudaMemcpy(outRho, g_dLbmRho, total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
-            (e = cudaMemcpy(outUx,  g_dLbmUx,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
-            (e = cudaMemcpy(outUy,  g_dLbmUy,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
-            (e = cudaMemcpy(outUz,  g_dLbmUz,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess) {
+        if (g_hPinRho && g_hPinUx && g_hPinUy && g_hPinUz) {
+            if ((e = cudaMemcpy(g_hPinRho, g_dLbmRho, total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                (e = cudaMemcpy(g_hPinUx,  g_dLbmUx,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                (e = cudaMemcpy(g_hPinUy,  g_dLbmUy,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                (e = cudaMemcpy(g_hPinUz,  g_dLbmUz,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess) {
+                cudaRecordErrorAt(e, __FILE__, __LINE__);
+                cudaLbmShutdown();
+                return 0;
+            }
+            std::memcpy(outRho, g_hPinRho, total * sizeof(float));
+            std::memcpy(outUx,  g_hPinUx,  total * sizeof(float));
+            std::memcpy(outUy,  g_hPinUy,  total * sizeof(float));
+            std::memcpy(outUz,  g_hPinUz,  total * sizeof(float));
+        } else if ((e = cudaMemcpy(outRho, g_dLbmRho, total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                   (e = cudaMemcpy(outUx,  g_dLbmUx,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                   (e = cudaMemcpy(outUy,  g_dLbmUy,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess ||
+                   (e = cudaMemcpy(outUz,  g_dLbmUz,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess) {
             cudaRecordErrorAt(e, __FILE__, __LINE__);
             cudaLbmShutdown();
             return 0;

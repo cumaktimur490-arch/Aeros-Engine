@@ -49,6 +49,7 @@
 #include "lite_config.h"
 #include "aeros_ui/aeros_ui_lua.h"
 #include "vtk_export.h"
+#include "aero_polar.h"
 
 // =====================================================
 // v1.26.0 — «Режим вычислений»: таймлапс физики.
@@ -1013,6 +1014,9 @@ static void drawUiStatusBar() {
 // Панель управления — v1.19.0 GoGonam AoS.
 // =====================================================
 void drawUI() {
+if (aeroPolarState().running) {
+    aeroPolarStepFrame();
+}
 // =====================================================
 // v1.28.0 — панели закреплены по краям экрана, 3D-вид свободен в центре.
 // v1.31.0 — оболочка профессиональной CAD/CAE-среды:
@@ -2446,6 +2450,9 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
     ImGui::SliderFloat(_TR("Offset V", "Смещение V"), &aeroSliceOffsetV, -3.0f, 3.0f, "%.2f L");
     ImGui::SliderInt(_TR("Grid Resolution", "Детализация сетки"), &aeroSliceResolution, 24, 192);
     ImGui::SliderFloat(_TR("Slice Alpha", "Прозрачность"), &aeroSliceAlpha, 0.1f, 1.0f, "%.2f");
+    ImGui::Checkbox(_TR("GPU 3D Slice Shader", "GPU-шейдер 3D-среза"), &aeroSliceGpuShader);
+    ImGui::SameLine();
+    ImGui::Checkbox(_TR("Slice LIC", "LIC на срезе"), &aeroSliceLIC);
 
     ImGui::Separator();
     ImGui::TextUnformatted(_TR("Color Range (|V|)", "Диапазон шкалы (|V|)"));
@@ -3019,6 +3026,74 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
     ImGui::BulletText("%s", _TR("Mach + Helicity + Total Pressure", "Мах + Спиральность + Полное давление"));
     ImGui::BulletText("%s", _TR("Adaptive stepping + stability checks", "Адаптивные шаги + проверки стабильности"));
     ImGui::BulletText("%s", _TR("Rainbow/Viridis/Parula/CoolWarm + EN/RU", "Радуга/Viridis/Parula/CoolWarm + EN/RU"));
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader(_TR("Alpha Polar Sweep (Cl / Cd vs Alpha)", "Авто-поляра (Cl / Cd от угла атаки)"))) {
+        static AeroPolarConfig s_polarCfg;
+        static std::string s_polarCsvMsg;
+        AeroPolarState& ps = aeroPolarState();
+        ImGui::BeginDisabled(ps.running);
+        ImGui::InputFloat(_TR("Alpha min (deg)", "Alpha мин (град)"), &s_polarCfg.alphaMin, 1.0f, 5.0f, "%.1f");
+        ImGui::InputFloat(_TR("Alpha max (deg)", "Alpha макс (град)"), &s_polarCfg.alphaMax, 1.0f, 5.0f, "%.1f");
+        ImGui::InputFloat(_TR("Alpha step (deg)", "Шаг Alpha (град)"), &s_polarCfg.alphaStep, 0.5f, 2.0f, "%.1f");
+        ImGui::SliderInt(_TR("Max steps / angle", "Макс. шагов / угол"), &s_polarCfg.maxStepsPerAlpha, 50, 2000);
+        ImGui::Checkbox(_TR("Reset LBM per angle", "Сброс LBM на каждом угле"), &s_polarCfg.resetEachAngle);
+        ImGui::EndDisabled();
+        if (!ps.running) {
+            if (ImGui::Button(_TR("Run Polar Sweep", "Запустить поляру"))) {
+                aeroPolarStart(s_polarCfg);
+                s_polarCsvMsg.clear();
+                debugLogAction("поляра", "запуск от %.1f до %.1f (шаг %.1f)",
+                               s_polarCfg.alphaMin, s_polarCfg.alphaMax, s_polarCfg.alphaStep);
+            }
+        } else {
+            if (ImGui::Button(_TR("Cancel Polar", "Остановить поляру"))) {
+                aeroPolarCancel();
+                debugLogAction("поляра", "остановлена пользователем");
+            }
+            ImGui::SameLine();
+            ImGui::Text("%d / %d (%s)", ps.currentIdx + 1, (int)ps.alphas.size(), ps.status.c_str());
+        }
+        if (!ps.points.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button(_TR("Export Polar CSV", "Экспорт поляры CSV"))) {
+                if (exportAeroPolarCSV("aeros_polar.csv", ps.points)) {
+                    s_polarCsvMsg = "aeros_polar.csv";
+                    debugLogAction("экспорт", "сохранена поляра aeros_polar.csv");
+                }
+            }
+            if (!s_polarCsvMsg.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", s_polarCsvMsg.c_str());
+            }
+            std::vector<float> clVals, cdVals;
+            clVals.reserve(ps.points.size());
+            cdVals.reserve(ps.points.size());
+            for (const AeroPolarPoint& pt : ps.points) {
+                clVals.push_back(pt.cl);
+                cdVals.push_back(pt.cd);
+            }
+            ImGui::PlotLines("Cl(alpha)", clVals.data(), (int)clVals.size(), 0, nullptr, FLT_MAX, FLT_MAX, ImVec2(0, 60));
+            ImGui::PlotLines("Cd(alpha)", cdVals.data(), (int)cdVals.size(), 0, nullptr, FLT_MAX, FLT_MAX, ImVec2(0, 60));
+            if (ImGui::BeginTable("##polarTbl", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+                ImGui::TableSetupColumn("Alpha");
+                ImGui::TableSetupColumn("Cd");
+                ImGui::TableSetupColumn("Cl");
+                ImGui::TableSetupColumn("Cl/Cd");
+                ImGui::TableSetupColumn("Steps");
+                ImGui::TableHeadersRow();
+                for (const AeroPolarPoint& pt : ps.points) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::Text("%.1f", pt.alphaDeg);
+                    ImGui::TableNextColumn(); ImGui::Text("%.4f", pt.cd);
+                    ImGui::TableNextColumn(); ImGui::Text("%.4f", pt.cl);
+                    ImGui::TableNextColumn(); ImGui::Text("%.2f", pt.clCd);
+                    ImGui::TableNextColumn(); ImGui::Text("%d%s", pt.steps, pt.converged ? "*" : "");
+                }
+                ImGui::EndTable();
+            }
+        }
+    }
 }
 
 // =====================================================
@@ -3240,9 +3315,11 @@ if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute & Export v1.19.
         debugLogAction("кнопка", "экспорт сил в CSV (запрошен)");
     }
     static std::string s_vtkExportMsg;
+    static bool s_vtkBinary = true;
+    ImGui::Checkbox(_TR("Binary Base64 VTK (compact)", "Бинарный Base64 VTK (компактный)"), &s_vtkBinary);
     if (ImGui::Button(_TR("Export VTK Field (.vti)", "Экспорт поля VTK (.vti)"))) {
-        if (exportLbmVti("aeros_field.vti")) {
-            s_vtkExportMsg = "aeros_field.vti";
+        if (exportLbmVti("aeros_field.vti", s_vtkBinary)) {
+            s_vtkExportMsg = s_vtkBinary ? "aeros_field.vti (binary)" : "aeros_field.vti (ascii)";
             debugLogAction("экспорт", "сохранён aeros_field.vti");
         } else {
             s_vtkExportMsg = "LBM not initialized";
@@ -3250,8 +3327,8 @@ if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute & Export v1.19.
     }
     ImGui::SameLine();
     if (ImGui::Button(_TR("Export VTK Surface (.vtp)", "Экспорт поверхности VTK (.vtp)"))) {
-        if (exportSurfaceVtp("aeros_surface.vtp")) {
-            s_vtkExportMsg = "aeros_surface.vtp";
+        if (exportSurfaceVtp("aeros_surface.vtp", s_vtkBinary)) {
+            s_vtkExportMsg = s_vtkBinary ? "aeros_surface.vtp (binary)" : "aeros_surface.vtp (ascii)";
             debugLogAction("экспорт", "сохранён aeros_surface.vtp");
         } else {
             s_vtkExportMsg = "Empty surface mesh";

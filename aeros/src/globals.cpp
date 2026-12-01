@@ -412,3 +412,8 @@ float lbmPressureMax = 0.0f;
 float lbmResidualRho = 0.0f;
 float lbmResidualU   = 0.0f;
 int   settingsSchemaVersion = 0;
+
+// v1.47.0 — GPU-шейдерный CFD-срез + LIC и сохраняемые закладки камеры
+bool  aeroSliceGpuShader = true;
+bool  aeroSliceLIC       = false;
+AerosCameraBookmark g_aeroCameraBookmarks[4];

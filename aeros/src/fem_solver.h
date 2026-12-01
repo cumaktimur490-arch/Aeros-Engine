@@ -232,36 +232,54 @@ struct FemOperator {
     inline void apply(const std::vector<double>& u, std::vector<double>& Ku) const {
         std::fill(Ku.begin(), Ku.end(), 0.0);
         if (!mesh) return;
-        const int ncomp = thermal ? 1 : 3;
-        const int en = thermal ? 8 : 24;
         const double* Kmat = thermal ? &em.Kt[0] : &em.Ke[0];
         int nodes[8];
         for (int c = 0; c < 8; ++c) {
             const int b0 = groupStart[c], b1 = groupStart[c+1];
-            #ifdef _OPENMP
-            #pragma omp parallel for schedule(static) private(nodes)
-            #endif
-            for (int t = b0; t < b1; ++t) {
-                const int e = orderElem[t];
-                mesh->elemNodesByIdx(e, nodes);
-                // DOF-раскладка элемента: для теплового задачи a = номер узла,
-                // для упругости a = 3*узел + компонента (узел = a/3, компонента = a%3).
-                double ue[24], ke[24];
-                int dofNode[24], dofComp[24];
-                for (int a = 0; a < en; ++a) {
-                    dofNode[a] = thermal ? a : (a / 3);
-                    dofComp[a] = thermal ? 0 : (a % 3);
+            if (thermal) {
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static) private(nodes)
+                #endif
+                for (int t = b0; t < b1; ++t) {
+                    const int e = orderElem[t];
+                    mesh->elemNodesByIdx(e, nodes);
+                    double ue[8], ke[8];
+                    for (int a = 0; a < 8; ++a) ue[a] = u[(size_t)nodes[a]];
+                    for (int r = 0; r < 8; ++r) {
+                        const double* row = Kmat + r * 8;
+                        double s = 0.0;
+                        for (int q = 0; q < 8; ++q) s += row[q] * ue[q];
+                        ke[r] = s;
+                    }
+                    for (int a = 0; a < 8; ++a) Ku[(size_t)nodes[a]] += ke[a];
                 }
-                for (int a = 0; a < en; ++a)
-                    ue[a] = u[nodes[dofNode[a]] * ncomp + dofComp[a]];
-                for (int r = 0; r < en; ++r) {
-                    const double* row = Kmat + r * en;
-                    double s = 0.0;
-                    for (int q = 0; q < en; ++q) s += row[q] * ue[q];
-                    ke[r] = s;
+            } else {
+                #ifdef _OPENMP
+                #pragma omp parallel for schedule(static) private(nodes)
+                #endif
+                for (int t = b0; t < b1; ++t) {
+                    const int e = orderElem[t];
+                    mesh->elemNodesByIdx(e, nodes);
+                    double ue[24], ke[24];
+                    for (int a = 0; a < 8; ++a) {
+                        const int base = nodes[a] * 3;
+                        ue[3*a + 0] = u[(size_t)base + 0];
+                        ue[3*a + 1] = u[(size_t)base + 1];
+                        ue[3*a + 2] = u[(size_t)base + 2];
+                    }
+                    for (int r = 0; r < 24; ++r) {
+                        const double* row = Kmat + r * 24;
+                        double s = 0.0;
+                        for (int q = 0; q < 24; ++q) s += row[q] * ue[q];
+                        ke[r] = s;
+                    }
+                    for (int a = 0; a < 8; ++a) {
+                        const int base = nodes[a] * 3;
+                        Ku[(size_t)base + 0] += ke[3*a + 0];
+                        Ku[(size_t)base + 1] += ke[3*a + 1];
+                        Ku[(size_t)base + 2] += ke[3*a + 2];
+                    }
                 }
-                for (int a = 0; a < en; ++a)
-                    Ku[nodes[dofNode[a]] * ncomp + dofComp[a]] += ke[a];
             }
         }
         if (!robinNode.empty()) {
@@ -296,6 +314,19 @@ inline double femSafeRelTolerance(const StudySolverSettings& st, bool& wasFixed)
     return wasFixed ? 1e-10 : t;
 }
 
+struct FemPCGScratch {
+    std::vector<double> r, z, p, Kp, invDiag;
+    inline void ensure(int n) {
+        if ((int)r.size() < n) {
+            r.resize((size_t)n);
+            z.resize((size_t)n);
+            p.resize((size_t)n);
+            Kp.resize((size_t)n);
+            invDiag.resize((size_t)n);
+        }
+    }
+};
+
 // -----------------------------------------------------
 inline int femPCG(const FemOperator& op,
                   const std::vector<double>& diag,
@@ -307,7 +338,8 @@ inline int femPCG(const FemOperator& op,
                   double& finalRel,
                   bool& converged,
                   std::atomic<bool>* cancelFlag = nullptr,
-                  double* progressOut = nullptr)
+                  double* progressOut = nullptr,
+                  FemPCGScratch* extScratch = nullptr)
 {
     const int n = (int)f.size();
     converged = false;
@@ -316,25 +348,42 @@ inline int femPCG(const FemOperator& op,
     bool tolFixed = false;
     const double tol = femSafeRelTolerance(st, tolFixed);
     (void)tolFixed;   // о замене допуска сообщает вызывающий решатель
-    std::vector<double> r(n), z(n), p(n), Kp(n);
+    FemPCGScratch localScratch;
+    FemPCGScratch& sc = extScratch ? *extScratch : localScratch;
+    sc.ensure(n);
+    double* r = sc.r.data();
+    double* z = sc.z.data();
+    double* p = sc.p.data();
+    double* Kp = sc.Kp.data();
+    double* invD = sc.invDiag.data();
 
-    double fnorm = 0.0;
-    for (int i = 0; i < n; ++i) fnorm += f[i] * f[i];
-    fnorm = std::sqrt(fnorm);
+    double fnorm2 = 0.0;
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static) reduction(+:fnorm2)
+    #endif
+    for (int i = 0; i < n; ++i) {
+        fnorm2 += f[i] * f[i];
+        invD[i] = (!fixed[i] && st.jacobiPrecond && diag[i] > 0.0) ? (1.0 / diag[i]) : (fixed[i] ? 0.0 : 1.0);
+    }
+    double fnorm = std::sqrt(fnorm2);
     if (!(fnorm > 0.0)) fnorm = 1.0;
 
-    op.apply(u, Kp);                       // Kp = K*u0
+    op.apply(u, sc.Kp);                       // Kp = K*u0
+    double rz = 0.0, rn0 = 0.0;
+    #ifdef _OPENMP
+    #pragma omp parallel for schedule(static) reduction(+:rz,rn0)
+    #endif
     for (int i = 0; i < n; ++i) {
-        r[i] = fixed[i] ? 0.0 : (f[i] - Kp[i]);
-        z[i] = (st.jacobiPrecond && diag[i] > 0.0) ? r[i] / diag[i] : r[i];
-        p[i] = z[i];
+        const double ri = fixed[i] ? 0.0 : (f[i] - Kp[i]);
+        const double zi = ri * invD[i];
+        r[i] = ri;
+        z[i] = zi;
+        p[i] = zi;
+        rz += ri * zi;
+        rn0 += ri * ri;
     }
-    double rz = 0.0;
-    for (int i = 0; i < n; ++i) rz += r[i] * z[i];
 
-    double rnorm = 0.0;
-    for (int i = 0; i < n; ++i) rnorm += r[i] * r[i];
-    rnorm = std::sqrt(rnorm);
+    double rnorm = std::sqrt(rn0);
     finalRel = rnorm / fnorm;
     history.push_back(finalRel);
 
@@ -344,26 +393,28 @@ inline int femPCG(const FemOperator& op,
         if (cancelFlag && (it % 8) == 0 && cancelFlag->load(std::memory_order_relaxed)) break;
         if (progressOut && (it % 16) == 0) *progressOut = (double)it / (double)maxIt;
         if (finalRel <= tol) { converged = true; break; }
-        op.apply(p, Kp);
+        op.apply(sc.p, sc.Kp);
         double pKp = 0.0;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(+:pKp)
+        #endif
         for (int i = 0; i < n; ++i) pKp += p[i] * Kp[i];
         if (!(pKp > 0.0)) break;           // вырождение: дальше идти некуда
         const double alpha = rz / pKp;
         if (!std::isfinite(alpha)) break;
+        double rzNew = 0.0, rn = 0.0;
         #ifdef _OPENMP
-        #pragma omp parallel for schedule(static)
+        #pragma omp parallel for schedule(static) reduction(+:rzNew,rn)
         #endif
         for (int i = 0; i < n; ++i) {
-            if (fixed[i]) continue;
-            u[i] += alpha * p[i];
-            r[i] -= alpha * Kp[i];
-        }
-        double rzNew = 0.0, rn = 0.0;
-        for (int i = 0; i < n; ++i) {
             if (fixed[i]) { r[i] = 0.0; z[i] = 0.0; continue; }
-            z[i] = (st.jacobiPrecond && diag[i] > 0.0) ? r[i] / diag[i] : r[i];
-            rzNew += r[i] * z[i];
-            rn += r[i] * r[i];
+            u[i] += alpha * p[i];
+            const double ri = r[i] - alpha * Kp[i];
+            const double zi = ri * invD[i];
+            r[i] = ri;
+            z[i] = zi;
+            rzNew += ri * zi;
+            rn += ri * ri;
         }
         rnorm = std::sqrt(rn);
         finalRel = rnorm / fnorm;
@@ -1202,7 +1253,10 @@ inline bool femSolveModal(const FemMesh& mesh, const StudyProject& pr,
     double lastRel = 1.0;
     std::vector<double> rhs((size_t)ndof, 0.0);
     std::vector<double> Kv((size_t)ndof, 0.0);
+    std::vector<double> sol((size_t)ndof, 0.0);
     std::vector<double> tmpHist;
+    FemPCGScratch pcgScratch;
+    pcgScratch.ensure(ndof);
     StudySolverSettings modalSt = pr.solver;
     if (modalSt.relTolerance > 1e-7) modalSt.relTolerance = 1e-7;
 
@@ -1219,16 +1273,17 @@ inline bool femSolveModal(const FemMesh& mesh, const StudyProject& pr,
         // 1. Обратный шаг подпространства: K * v_j^{new} = M * v_j
         for (int j = 0; j < kSub; ++j) {
             if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) break;
-            for (int i = 0; i < ndof; ++i)
+            for (int i = 0; i < ndof; ++i) {
                 rhs[(size_t)i] = sys.fixed[(size_t)i] ? 0.0 : (massDiag[(size_t)i] * V[(size_t)j][(size_t)i]);
-            std::vector<double> sol = V[(size_t)j];
+                sol[(size_t)i] = V[(size_t)j][(size_t)i];
+            }
             bool conv = false;
             double rel = 1.0;
             const int iters = femPCG(op, sys.diag, rhs, sys.fixed, sol, modalSt,
-                                     tmpHist, rel, conv, cancelFlag, nullptr);
+                                     tmpHist, rel, conv, cancelFlag, nullptr, &pcgScratch);
             totalPcgs += iters;
             lastRel = rel;
-            V[(size_t)j] = std::move(sol);
+            V[(size_t)j].swap(sol);
             // M-ортогонализация (дважды для численной устойчивости)
             for (int pass = 0; pass < 2; ++pass) {
                 for (int p = 0; p < j; ++p) {

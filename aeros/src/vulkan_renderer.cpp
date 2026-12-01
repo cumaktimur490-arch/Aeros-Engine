@@ -765,7 +765,9 @@ bool VulkanRenderer::createSwapchain() {
     ci.imageExtent.width = w;
     ci.imageExtent.height = h;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapchainTransferSrc = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    ci.imageUsage = (VkImageUsageFlags)VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                    (swapchainTransferSrc ? (VkImageUsageFlags)VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
     const uint32_t families[2] = {(uint32_t)graphicsFamily, (uint32_t)presentFamily};
     if (graphicsFamily != presentFamily) {
         ci.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
@@ -1756,6 +1758,116 @@ void VulkanRenderer::setVSync(bool enabled) {
     if (config.vsync == enabled) return;
     config.vsync = enabled;
     framebufferResized = true;
+}
+
+bool VulkanRenderer::captureScreenshotRGBA(std::vector<unsigned char>& outRGBA, int& outW, int& outH) {
+    if (!initialized || inFrame || !device || !physicalDevice || !commandPool || !graphicsQueue)
+        return false;
+    if (!swapchainTransferSrc || extentW == 0 || extentH == 0 || imageIndex >= swapchainImages.size()) {
+        lastError = "swapchain не поддерживает TRANSFER_SRC для снимка экрана";
+        return false;
+    }
+
+    VkDevice dev = (VkDevice)device;
+    VkPhysicalDevice pd = (VkPhysicalDevice)physicalDevice;
+    VkImage srcImage = (VkImage)swapchainImages[imageIndex];
+    const VkDeviceSize byteSize = (VkDeviceSize)extentW * (VkDeviceSize)extentH * 4u;
+
+    VkBuffer stagingBuf = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+    if (!vkrt::createBuffer(pd, dev, byteSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true,
+                            &stagingBuf, &stagingMem)) {
+        lastError = "не удалось выделить staging-буфер для скриншота Vulkan";
+        return false;
+    }
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = (VkCommandPool)commandPool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    if (p_vkAllocateCommandBuffers(dev, &ai, &cmd) != VK_SUCCESS) {
+        vkrt::destroyBuffer(dev, &stagingBuf, &stagingMem);
+        return false;
+    }
+
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    p_vkBeginCommandBuffer(cmd, &bi);
+
+    VkImageMemoryBarrier bToTransfer{};
+    bToTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    bToTransfer.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    bToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    bToTransfer.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    bToTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    bToTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bToTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bToTransfer.image = srcImage;
+    bToTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    p_vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, 0, nullptr, 0, nullptr, 1, &bToTransfer);
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = 0;
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageOffset = {0, 0, 0};
+    region.imageExtent = {extentW, extentH, 1};
+    p_vkCmdCopyImageToBuffer(cmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stagingBuf, 1, &region);
+
+    VkImageMemoryBarrier bToPresent = bToTransfer;
+    bToPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    bToPresent.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    bToPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    bToPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    p_vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                           0, 0, nullptr, 0, nullptr, 1, &bToPresent);
+
+    p_vkEndCommandBuffer(cmd);
+
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    if (p_vkQueueSubmit((VkQueue)graphicsQueue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS ||
+        p_vkQueueWaitIdle((VkQueue)graphicsQueue) != VK_SUCCESS) {
+        p_vkFreeCommandBuffers(dev, (VkCommandPool)commandPool, 1, &cmd);
+        vkrt::destroyBuffer(dev, &stagingBuf, &stagingMem);
+        return false;
+    }
+
+    void* mapped = nullptr;
+    if (p_vkMapMemory(dev, stagingMem, 0, byteSize, 0, &mapped) != VK_SUCCESS || !mapped) {
+        p_vkFreeCommandBuffers(dev, (VkCommandPool)commandPool, 1, &cmd);
+        vkrt::destroyBuffer(dev, &stagingBuf, &stagingMem);
+        return false;
+    }
+
+    outW = (int)extentW;
+    outH = (int)extentH;
+    const size_t nPix = (size_t)extentW * (size_t)extentH;
+    outRGBA.resize(nPix * 4u);
+    const unsigned char* src = static_cast<const unsigned char*>(mapped);
+    const bool isBGRA = (swapchainFormat == VK_FORMAT_B8G8R8A8_UNORM ||
+                         swapchainFormat == VK_FORMAT_B8G8R8A8_SRGB);
+    for (size_t i = 0; i < nPix; ++i) {
+        const unsigned char c0 = src[i * 4u + 0u];
+        const unsigned char c1 = src[i * 4u + 1u];
+        const unsigned char c2 = src[i * 4u + 2u];
+        outRGBA[i * 4u + 0u] = isBGRA ? c2 : c0;
+        outRGBA[i * 4u + 1u] = c1;
+        outRGBA[i * 4u + 2u] = isBGRA ? c0 : c2;
+        outRGBA[i * 4u + 3u] = 255u;
+    }
+
+    p_vkUnmapMemory(dev, stagingMem);
+    p_vkFreeCommandBuffers(dev, (VkCommandPool)commandPool, 1, &cmd);
+    vkrt::destroyBuffer(dev, &stagingBuf, &stagingMem);
+    return true;
 }
 
 void VulkanRenderer::uiNewFrame() {

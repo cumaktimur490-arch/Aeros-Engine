@@ -118,6 +118,7 @@
     X(vkCmdSetScissor)                                       \
     X(vkCmdPushConstants)                                    \
     X(vkCmdPipelineBarrier)                                  \
+    X(vkCmdCopyImageToBuffer)                                \
     X(vkCreateSemaphore)                                     \
     X(vkDestroySemaphore)                                    \
     X(vkCreateFence)                                         \
@@ -298,6 +299,7 @@ inline bool aerosVkLoadDevice(VkDevice device) {
     AEROS_VK_LOAD_DEV(vkCmdSetScissor)
     AEROS_VK_LOAD_DEV(vkCmdPushConstants)
     AEROS_VK_LOAD_DEV(vkCmdPipelineBarrier)
+    AEROS_VK_LOAD_DEV(vkCmdCopyImageToBuffer)
     AEROS_VK_LOAD_DEV(vkCreateSemaphore)
     AEROS_VK_LOAD_DEV(vkDestroySemaphore)
     AEROS_VK_LOAD_DEV(vkCreateFence)

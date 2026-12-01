@@ -34,6 +34,7 @@
 #include <ctime>
 
 #include "globals.h"
+#include "png_writer.h"       // v1.47.0 — чистый PNG RGBA экспорт (OpenGL + Vulkan)
 #include "thermal_lbm.h"   // v1.37.0 — до settings_table.inc
 #include "settings_store.h"   // v1.32.0 — реестр настроек: сохранение, сброс, профили
 #include "version.h"
@@ -85,7 +86,18 @@ static void APIENTRY glDebugCallback(GLenum source, GLenum type, GLuint id, GLen
     }
 }
 
-// Screenshot BMP export — v1.9.0 new feature
+// Screenshot PNG & BMP export — v1.47.0 PNG default (zero external deps)
+static bool saveScreenshotPNG(const std::string& path) {
+    if (display_w <= 0 || display_h <= 0) return false;
+    const int w = display_w;
+    const int h = display_h;
+    std::vector<unsigned char> rgba((size_t)w * (size_t)h * 4u);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255u;
+    return aeros_png::writePNG_RGBA(path, w, h, rgba.data(), true);
+}
+
 static bool saveScreenshotBMP(const std::string& path) {
     if (display_w <= 0 || display_h <= 0) return false;
     int w = display_w;
@@ -1719,27 +1731,22 @@ int main(int argc, char** argv) {
         }
         // ===================================================================
 
-        // Handle screenshot and CSV export requests (v1.9.0)
+        // Handle screenshot and CSV export requests (v1.47.0 PNG default, OpenGL + Vulkan)
+        bool vkShotThisFrame = false;
         if (aeroScreenshotRequested) {
             aeroScreenshotRequested = false;
-            // v1.33.0 — снимок экрана в Vulkan-режиме пока не реализован: чтение
-            // пикселей идёт из видеопамяти отдельного изображения swapchain, а не
-            // через glReadPixels. Говорим об этом прямо вместо пустого файла.
             if (vulkanMode) {
-                std::cerr << "[Export] Скриншот в Vulkan-режиме не поддерживается — "
-                             "переключитесь на OpenGL (renderer=opengl)" << std::endl;
-                DBG_WARN("скриншот запрошен, но в Vulkan-режиме не поддерживается — переключитесь на OpenGL");
-                debugLogAddFact("Скриншот", "Vulkan", "не поддерживается в Vulkan-режиме");
+                vkShotThisFrame = true;
             } else {
-            std::string fname = generateTimestampFilename("screenshot", ".bmp");
-            if (saveScreenshotBMP(fname)) {
-                aeroLastScreenshotPath = fname;
-                std::cout << "[Export] Screenshot saved: " << fname << std::endl;
-                DBG_INFO("скриншот сохранён: %s", fname.c_str());
-            } else {
-                std::cerr << "[Export] Failed to save screenshot" << std::endl;
-                DBG_ERROR("не удалось сохранить скриншот: %s", fname.c_str());
-            }
+                std::string fname = generateTimestampFilename("screenshot", ".png");
+                if (saveScreenshotPNG(fname)) {
+                    aeroLastScreenshotPath = fname;
+                    std::cout << "[Export] Screenshot saved: " << fname << std::endl;
+                    DBG_INFO("скриншот сохранён: %s", fname.c_str());
+                } else {
+                    std::cerr << "[Export] Failed to save screenshot" << std::endl;
+                    DBG_ERROR("не удалось сохранить скриншот: %s", fname.c_str());
+                }
             }
         }
         if (aeroCSVExportRequested) {
@@ -1832,9 +1839,26 @@ int main(int argc, char** argv) {
                 vkFrame.modelVisibleInFrustum = modelInFrustum;
                 g_renderer->clearColor(glm::vec3(0.05f, 0.06f, 0.09f));
                 buildVulkanScene(g_renderer, vkFrame);   // сцена + flushScene внутри
+                const bool vkCleanShot = aeroCleanScreenshotRequested;
+                if (vkCleanShot) aeroCleanScreenshotRequested = false;
                 ImGui::Render();
-                g_renderer->uiRender();                  // интерфейс поверх сцены
-                g_renderer->endFrame();                  // submit + present
+                if (!vkCleanShot) g_renderer->uiRender(); // интерфейс поверх сцены (скрыт на чистый 3D кадр)
+                g_renderer->endFrame();                   // submit + present
+                if (vkShotThisFrame || vkCleanShot) {
+                    std::vector<unsigned char> rgba;
+                    int sw = 0, sh = 0;
+                    if (g_renderer->captureScreenshotRGBA(rgba, sw, sh)) {
+                        std::string fname = generateTimestampFilename(
+                            vkCleanShot ? "screenshot_3d" : "screenshot", ".png");
+                        if (aeros_png::writePNG_RGBA(fname, sw, sh, rgba.data(), false)) {
+                            aeroLastScreenshotPath = fname;
+                            std::cout << "[Export] Vulkan PNG saved: " << fname << std::endl;
+                            DBG_INFO("Vulkan-скриншот сохранён: %s", fname.c_str());
+                        }
+                    } else {
+                        DBG_WARN("не удалось снять Vulkan-скриншот");
+                    }
+                }
                 glfwPollEvents();
             }
         } else {
@@ -2117,8 +2141,8 @@ int main(int argc, char** argv) {
                 presentRealFrame(display_w, display_h);
                 if (aeroCleanScreenshotRequested) {
                     aeroCleanScreenshotRequested = false;
-                    std::string fname = generateTimestampFilename("screenshot_3d", ".bmp");
-                    if (saveScreenshotBMP(fname)) aeroLastScreenshotPath = fname;
+                    std::string fname = generateTimestampFilename("screenshot_3d", ".png");
+                    if (saveScreenshotPNG(fname)) aeroLastScreenshotPath = fname;
                 }
                 if (drawData) ImGui_ImplOpenGL3_RenderDrawData(drawData);
                 glfwSwapBuffers(window);
@@ -2132,8 +2156,8 @@ int main(int argc, char** argv) {
                 if (aeroCleanScreenshotRequested) {
                     aeroCleanScreenshotRequested = false;
                     if (!vulkanMode) {
-                        std::string fname = generateTimestampFilename("screenshot_3d", ".bmp");
-                        if (saveScreenshotBMP(fname)) {
+                        std::string fname = generateTimestampFilename("screenshot_3d", ".png");
+                        if (saveScreenshotPNG(fname)) {
                             aeroLastScreenshotPath = fname;
                             DBG_INFO("чистый 3D-скриншот сохранён: %s", fname.c_str());
                         }

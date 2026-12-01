@@ -3881,21 +3881,20 @@ static void computeLBMVorticityAndQImpl(LBMFieldState* st) {
     float invCsx = 1.0f / csx, invCsy = 1.0f / csy, invCsz = 1.0f / csz;
 
     #ifdef _OPENMP
-    #pragma omp parallel for
+    #pragma omp parallel for collapse(2) schedule(static)
     #endif
     for (int z = 1; z < Nz-1; ++z) {
         for (int y = 1; y < Ny-1; ++y) {
+            const int rowBase = (z*Ny + y)*Nx;
+            const int strideY = Nx;
+            const int strideZ = Nx * Ny;
             for (int x = 1; x < Nx-1; ++x) {
-                int cell = (z*Ny + y)*Nx + x;
+                const int cell = rowBase + x;
                 if (solidPtr[cell] || groundPtr[cell]) { vortPtr[cell]=0; qPtr[cell]=0; continue; }
 
-                int xm = cell-1, xp = cell+1;
-                int ym = cell-Nx, yp = cell+Nx;
-                int zm = cell-Nx*Ny, zp = cell+Nx*Ny;
-
-                if (xm <0 || xp>=total || ym<0 || yp>=total || zm<0 || zp>=total) {
-                    vortPtr[cell]=0; qPtr[cell]=0; continue;
-                }
+                const int xm = cell-1, xp = cell+1;
+                const int ym = cell-strideY, yp = cell+strideY;
+                const int zm = cell-strideZ, zp = cell+strideZ;
 
                 float dux_dx = (uxW[xp] - uxW[xm]) * 0.5f * invCsx;
                 float dux_dy = (uxW[yp] - uxW[ym]) * 0.5f * invCsy;

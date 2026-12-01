@@ -515,4 +515,17 @@ extern float lbmResidualRho;   // сходимость LBM: RMS изменени
 extern float lbmResidualU;     // сходимость LBM: max изменения скорости за шаг
 extern int   settingsSchemaVersion; // версия схемы aeros_settings.ini для миграции устаревших настроек
 
+// v1.47.0 — GPU-шейдерный CFD-срез (OpenGL 3D-текстура) + LIC и закладки камеры в конфиге
+extern bool  aeroSliceGpuShader;
+extern bool  aeroSliceLIC;
+struct AerosCameraBookmark {
+    bool valid = false;
+    glm::vec3 pos{0.0f};
+    glm::vec3 front{0.0f, 0.0f, -1.0f};
+    float yawDeg = -90.0f;
+    float pitchDeg = 0.0f;
+    float fovDeg = 45.0f;
+};
+extern AerosCameraBookmark g_aeroCameraBookmarks[4];
+
 #endif // GLOBALS_H

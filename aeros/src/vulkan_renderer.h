@@ -187,6 +187,11 @@ public:
     // Вертикальная синхронизация: в OpenGL — glfwSwapInterval, в Vulkan —
     // режим показа swapchain, поэтому при смене пересоздаём цепочку.
     virtual void setVSync(bool) {}
+    // v1.47.0 — чтение последнего представленного кадра в RGBA (сверху вниз).
+    virtual bool captureScreenshotRGBA(std::vector<unsigned char>& outRGBA, int& outW, int& outH) {
+        (void)outRGBA; (void)outW; (void)outH;
+        return false;
+    }
 };
 
 // OpenGL renderer wrapper (existing code)
@@ -252,6 +257,7 @@ public:
     void uiNewFrame() override;
     void uiRender() override;
     void setVSync(bool enabled) override;
+    bool captureScreenshotRGBA(std::vector<unsigned char>& outRGBA, int& outW, int& outH) override;
 
     // Шаги инициализации (вызываются из init по порядку)
     bool createInstance();
@@ -340,6 +346,7 @@ private:
 
     uint32_t minImageCount = 2;
     int swapchainFormat = 0;
+    bool swapchainTransferSrc = false;
     uint32_t extentW = 0, extentH = 0;
     int depthFormat = 0;
 

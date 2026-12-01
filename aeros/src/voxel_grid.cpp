@@ -331,6 +331,8 @@ void buildVoxelGrid(const std::vector<float>& verts, int res) {
     const double bvhMs = std::chrono::duration<double, std::milli>(tBvh1 - tBvh0).count();
 
     const glm::vec3 cell(csx, csy, csz);
+    const glm::vec3 aabbLo = minBB - cell;
+    const glm::vec3 aabbHi = maxBB + cell;
     if (tris.empty()) {
         std::cerr << "[Voxel] No valid triangles for voxelization" << std::endl;
     } else {
@@ -340,10 +342,13 @@ void buildVoxelGrid(const std::vector<float>& verts, int res) {
         for (int k = 0; k < g_voxNz; k++) {
             for (int j = 0; j < g_voxNy; j++) {
                 for (int i = 0; i < g_voxNx; i++) {
-                    const glm::vec3 p(g_voxMinX + (i+0.5f)*csx,
-                                      g_voxMinY + (j+0.5f)*csy,
-                                      g_voxMinZ + (k+0.5f)*csz);
-                    if (bvh.inside(p, cell))
+                    const float pz = g_voxMinZ + (k + 0.5f) * csz;
+                    if (pz < aabbLo.z || pz > aabbHi.z) continue;
+                    const float py = g_voxMinY + (j + 0.5f) * csy;
+                    if (py < aabbLo.y || py > aabbHi.y) continue;
+                    const float px = g_voxMinX + (i + 0.5f) * csx;
+                    if (px < aabbLo.x || px > aabbHi.x) continue;
+                    if (bvh.inside(glm::vec3(px, py, pz), cell))
                         g_voxelData[(k*g_voxNy + j)*g_voxNx + i] = 1;
                 }
             }

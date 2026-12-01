@@ -70,16 +70,9 @@ inline void applyCameraPreset(int preset) {
     cameraPos = center - front * dist;
 }
 
-// v1.46.0 — закладки камеры (4 слота)
-struct CameraBookmark {
-    bool valid = false;
-    glm::vec3 pos{0.0f};
-    glm::vec3 front{0.0f, 0.0f, -1.0f};
-    float yawDeg = -90.0f;
-    float pitchDeg = 0.0f;
-    float fovDeg = 45.0f;
-};
-inline CameraBookmark g_cameraBookmarks[4];
+// v1.46.0 / v1.47.0 — закладки камеры (4 слота, сохраняются в aeros_settings.ini)
+using CameraBookmark = AerosCameraBookmark;
+inline CameraBookmark (&g_cameraBookmarks)[4] = g_aeroCameraBookmarks;
 
 inline void saveCameraBookmark(int slot) {
     if (slot < 0 || slot >= 4) return;

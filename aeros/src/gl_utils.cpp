@@ -17,6 +17,7 @@
 #include "gl_utils.h"
 #include "flow_field.h"
 #include "lbm.h"
+#include "atmosphere.h"
 #include "interesting.h"
 
 // =====================================================
@@ -285,10 +286,335 @@ static unsigned int s_sliceMeshNormVBO = 0;
 static unsigned int s_sliceMeshColVBO = 0;
 static int s_sliceMeshVertCount = 0;
 
+// v1.47.0 — GPU 3D-Texture CFD Slice + Line Integral Convolution (LIC)
+static unsigned int s_gpuSliceProg = 0;
+static unsigned int s_gpuSliceVAO = 0;
+static unsigned int s_gpuSliceVBO = 0;
+static unsigned int s_gpuVolTex = 0;
+static unsigned int s_gpuSolidTex = 0;
+static int s_gpuVolNx = 0, s_gpuVolNy = 0, s_gpuVolNz = 0;
+static int s_gpuVolStep = -999;
+static int s_gpuVolVisMode = -1;
+static int s_gpuVolVertCount = -1;
+
+static bool ensureGpuSliceResources() {
+    if (s_gpuSliceProg != 0) return true;
+    static const char* kVS = R"GLSL(#version 330 core
+layout (location = 0) in vec3 aPos;
+uniform mat4 model;
+uniform mat4 view;
+uniform mat4 projection;
+out vec3 vWorldPos;
+void main() {
+    vWorldPos = aPos;
+    gl_Position = projection * view * model * vec4(aPos, 1.0);
+}
+)GLSL";
+
+    static const char* kFS = R"GLSL(#version 330 core
+in vec3 vWorldPos;
+out vec4 FragColor;
+
+uniform sampler3D uVolTex;
+uniform sampler3D uSolidTex;
+uniform vec3 uDomainMin;
+uniform vec3 uDomainMax;
+uniform int  uColorMap;
+uniform float uValMin;
+uniform float uValMax;
+uniform float uAlpha;
+uniform int  uEnableLIC;
+uniform int  uUAxis;
+uniform int  uVAxis;
+uniform float uLicScale;
+uniform float uFarVal;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+vec3 evalColormap(float t, int cmap) {
+    t = clamp(t, 0.0, 1.0);
+    if (cmap == 1) { // Viridis
+        vec3 c0 = vec3(0.267, 0.004, 0.329);
+        vec3 c1 = vec3(0.229, 0.322, 0.545);
+        vec3 c2 = vec3(0.127, 0.566, 0.550);
+        vec3 c3 = vec3(0.500, 0.790, 0.300);
+        vec3 c4 = vec3(0.993, 0.906, 0.144);
+        if (t < 0.25) return mix(c0, c1, t * 4.0);
+        if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
+        if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
+        return mix(c3, c4, (t - 0.75) * 4.0);
+    } else if (cmap == 2) { // Parula-like
+        if (t < 0.25) return vec3(t * 0.8, t * 0.8, 0.5 + t * 2.0);
+        if (t < 0.50) { float k = (t - 0.25) * 4.0; return vec3(k * 0.2, 0.2 + k * 0.6, 1.0 - k * 0.3); }
+        if (t < 0.75) { float k = (t - 0.50) * 4.0; return vec3(0.2 + k * 0.6, 0.8, 0.7 - k * 0.7); }
+        float k = (t - 0.75) * 4.0; return vec3(0.8 + k * 0.2, 0.8 - k * 0.8, k * 0.2);
+    } else if (cmap == 3) { // Coolwarm
+        vec3 cold = vec3(0.23, 0.30, 0.75);
+        vec3 mid  = vec3(0.88, 0.88, 0.90);
+        vec3 warm = vec3(0.85, 0.20, 0.18);
+        return (t < 0.5) ? mix(cold, mid, t * 2.0) : mix(mid, warm, (t - 0.5) * 2.0);
+    }
+    // Rainbow / Jet
+    vec3 a = vec3(0.08, 0.24, 0.85);
+    vec3 b = vec3(0.05, 0.78, 0.82);
+    vec3 c = vec3(0.18, 0.86, 0.25);
+    vec3 d = vec3(0.95, 0.82, 0.10);
+    vec3 e = vec3(0.92, 0.16, 0.08);
+    if (t < 0.25) return mix(a, b, t * 4.0);
+    if (t < 0.50) return mix(b, c, (t - 0.25) * 4.0);
+    if (t < 0.75) return mix(c, d, (t - 0.50) * 4.0);
+    return mix(d, e, (t - 0.75) * 4.0);
+}
+
+void main() {
+    vec3 span = max(uDomainMax - uDomainMin, vec3(1e-5));
+    vec3 uvw = (vWorldPos - uDomainMin) / span;
+    vec3 uvwC = clamp(uvw, vec3(0.0), vec3(1.0));
+
+    float solid = texture(uSolidTex, uvwC).r;
+    if (solid > 0.55 && all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) {
+        discard;
+    }
+
+    vec4 fld = texture(uVolTex, uvwC);
+    vec3 dOut = max(vec3(0.0), max(uDomainMin - vWorldPos, vWorldPos - uDomainMax));
+    float fade = smoothstep(0.0, 0.35 * max(span.x, max(span.y, span.z)), length(dOut));
+    float val = mix(fld.a, uFarVal, fade);
+    float t = clamp((val - uValMin) / max(uValMax - uValMin, 1e-5), 0.0, 1.0);
+    vec3 col = evalColormap(t, uColorMap);
+
+    if (uEnableLIC != 0) {
+        vec2 uvPos = vec2(vWorldPos[uUAxis], vWorldPos[uVAxis]) * uLicScale;
+        vec2 v2 = vec2(fld[uUAxis], fld[uVAxis]);
+        float vLen = length(v2);
+        vec2 dir = (vLen > 1e-4) ? (v2 / vLen) : vec2(1.0, 0.0);
+        float licAcc = 0.0;
+        float wAcc = 0.0;
+        for (int k = -5; k <= 5; ++k) {
+            float fk = float(k);
+            float w = 1.0 - abs(fk) / 6.0;
+            licAcc += w * valueNoise2D(uvPos + dir * (fk * 0.42));
+            wAcc += w;
+        }
+        float lic = licAcc / max(wAcc, 1e-4);
+        col *= (0.62 + 0.76 * lic);
+    }
+
+    FragColor = vec4(col, uAlpha);
+}
+)GLSL";
+
+    s_gpuSliceProg = compileProgram(kVS, kFS);
+    if (s_gpuSliceProg == 0) return false;
+    glGenVertexArrays(1, &s_gpuSliceVAO);
+    glGenBuffers(1, &s_gpuSliceVBO);
+    glGenTextures(1, &s_gpuVolTex);
+    glGenTextures(1, &s_gpuSolidTex);
+    return true;
+}
+
+static void renderCFDSliceGpuGL(const float* modelMat4, const float* viewMat4, const float* projMat4, float alpha) {
+    if (!ensureGpuSliceResources()) return;
+    const size_t total = (size_t)lbmNx * (size_t)lbmNy * (size_t)lbmNz;
+    if (total == 0 || lbmUxWorld.size() != total) return;
+
+    const bool needVolUpload = (s_gpuVolNx != lbmNx) || (s_gpuVolNy != lbmNy) || (s_gpuVolNz != lbmNz) ||
+                               (s_gpuVolStep != lbmCurrentStep) || (s_gpuVolVisMode != (int)aeroVisMode) ||
+                               (s_gpuVolVertCount != modelVertexCount);
+    const float vinf = std::max(0.01f, flowSpeed);
+    const float rho = std::max(1e-3f, airDensity);
+    const float qDyn = std::max(1e-6f, 0.5f * rho * vinf * vinf);
+    const float aSnd = std::max(1.0f, speedOfSound);
+
+    if (needVolUpload) {
+        std::vector<float> rgba(total * 4u, 0.0f);
+        std::vector<unsigned char> solid(total, 0u);
+        for (size_t i = 0; i < total; ++i) {
+            const float vx = std::isfinite(lbmUxWorld[i]) ? lbmUxWorld[i] : 0.0f;
+            const float vy = (i < lbmUyWorld.size() && std::isfinite(lbmUyWorld[i])) ? lbmUyWorld[i] : 0.0f;
+            const float vz = (i < lbmUzWorld.size() && std::isfinite(lbmUzWorld[i])) ? lbmUzWorld[i] : 0.0f;
+            const float spd = std::sqrt(vx*vx + vy*vy + vz*vz);
+            float sc = spd;
+            switch (aeroVisMode) {
+                case AeroVisMode::Pressure:
+                    sc = (i < lbmPressure.size() && std::isfinite(lbmPressure[i])) ? (lbmPressure[i] / qDyn) : 0.0f;
+                    break;
+                case AeroVisMode::Vorticity:
+                    sc = (i < lbmVorticityMag.size() && std::isfinite(lbmVorticityMag[i])) ? lbmVorticityMag[i] : 0.0f;
+                    break;
+                case AeroVisMode::QCriterion:
+                    sc = (i < lbmQCriterion.size() && std::isfinite(lbmQCriterion[i])) ? lbmQCriterion[i] : 0.0f;
+                    break;
+                case AeroVisMode::TurbulentKE:
+                    sc = (i < lbmTKEField.size() && std::isfinite(lbmTKEField[i])) ? lbmTKEField[i] : 0.0f;
+                    break;
+                case AeroVisMode::MachNumber:
+                    sc = spd / aSnd;
+                    break;
+                case AeroVisMode::Helicity: {
+                    const int x = (int)(i % (size_t)lbmNx);
+                    const int y = (int)((i / (size_t)lbmNx) % (size_t)lbmNy);
+                    const int z = (int)(i / ((size_t)lbmNx * (size_t)lbmNy));
+                    if (x > 0 && x < lbmNx - 1 && y > 0 && y < lbmNy - 1 && z > 0 && z < lbmNz - 1) {
+                        const size_t sy = (size_t)lbmNx, sz = (size_t)lbmNx * (size_t)lbmNy;
+                        const float dux_dy = (lbmUxWorld[i + sy] - lbmUxWorld[i - sy]) / (2.0f * std::max(1e-6f, lbmCellSizeY));
+                        const float dux_dz = (lbmUxWorld[i + sz] - lbmUxWorld[i - sz]) / (2.0f * std::max(1e-6f, lbmCellSizeZ));
+                        const float duy_dx = (lbmUyWorld[i + 1]  - lbmUyWorld[i - 1])  / (2.0f * std::max(1e-6f, lbmCellSizeX));
+                        const float duy_dz = (lbmUyWorld[i + sz] - lbmUyWorld[i - sz]) / (2.0f * std::max(1e-6f, lbmCellSizeZ));
+                        const float duz_dx = (lbmUzWorld[i + 1]  - lbmUzWorld[i - 1])  / (2.0f * std::max(1e-6f, lbmCellSizeX));
+                        const float duz_dy = (lbmUzWorld[i + sy] - lbmUzWorld[i - sy]) / (2.0f * std::max(1e-6f, lbmCellSizeY));
+                        const float wx = duz_dy - duy_dz, wy = dux_dz - duz_dx, wz = duy_dx - dux_dy;
+                        sc = vx * wx + vy * wy + vz * wz;
+                    } else {
+                        sc = 0.0f;
+                    }
+                    break;
+                }
+                case AeroVisMode::TotalPressure: {
+                    const float p = (i < lbmPressure.size() && std::isfinite(lbmPressure[i])) ? lbmPressure[i] : 0.0f;
+                    sc = (p + 0.5f * rho * spd * spd) / qDyn;
+                    break;
+                }
+                default:
+                    sc = spd;
+                    break;
+            }
+            rgba[i*4u + 0u] = vx;
+            rgba[i*4u + 1u] = vy;
+            rgba[i*4u + 2u] = vz;
+            rgba[i*4u + 3u] = sc;
+            solid[i] = (i < lbmIsSolid.size() && lbmIsSolid[i]) ? 255u : 0u;
+        }
+
+        glBindTexture(GL_TEXTURE_3D, s_gpuVolTex);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA32F, lbmNx, lbmNy, lbmNz, 0, GL_RGBA, GL_FLOAT, rgba.data());
+
+        glBindTexture(GL_TEXTURE_3D, s_gpuSolidTex);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_R8, lbmNx, lbmNy, lbmNz, 0, GL_RED, GL_UNSIGNED_BYTE, solid.data());
+        glBindTexture(GL_TEXTURE_3D, 0);
+
+        s_gpuVolNx = lbmNx; s_gpuVolNy = lbmNy; s_gpuVolNz = lbmNz;
+        s_gpuVolStep = lbmCurrentStep;
+        s_gpuVolVisMode = (int)aeroVisMode;
+        s_gpuVolVertCount = modelVertexCount;
+    }
+
+    glm::vec3 pSlice(0.0f);
+    int uAxis = 0, vAxis = 2;
+    float uMin = -1.0f, uMax = 1.0f, vMin = -1.0f, vMax = 1.0f;
+    computeSliceBounds(aeroSliceAxis, aeroSlicePos, pSlice, uAxis, vAxis, uMin, uMax, vMin, vMax);
+    glm::vec3 c[4] = { pSlice, pSlice, pSlice, pSlice };
+    c[0][uAxis] = uMin; c[0][vAxis] = vMin;
+    c[1][uAxis] = uMax; c[1][vAxis] = vMin;
+    c[2][uAxis] = uMax; c[2][vAxis] = vMax;
+    c[3][uAxis] = uMin; c[3][vAxis] = vMax;
+    const float quad[18] = {
+        c[0].x, c[0].y, c[0].z,  c[1].x, c[1].y, c[1].z,  c[2].x, c[2].y, c[2].z,
+        c[0].x, c[0].y, c[0].z,  c[2].x, c[2].y, c[2].z,  c[3].x, c[3].y, c[3].z
+    };
+
+    float valMin = 0.0f, valMax = vinf * 1.65f, farVal = vinf;
+    switch (aeroVisMode) {
+        case AeroVisMode::Pressure:
+            valMin = g_cpLo; valMax = std::max(g_cpLo + 0.05f, g_cpHi); farVal = 0.0f; break;
+        case AeroVisMode::Vorticity:
+            valMin = 0.0f; valMax = std::max(1.0f, vinf * 12.0f); farVal = 0.0f; break;
+        case AeroVisMode::QCriterion:
+            valMin = 0.0f; valMax = std::max(1.0f, vinf * vinf * 25.0f); farVal = 0.0f; break;
+        case AeroVisMode::TurbulentKE:
+            valMin = 0.0f; valMax = std::max(0.1f, 0.25f * vinf * vinf); farVal = 0.0f; break;
+        case AeroVisMode::MachNumber:
+            valMin = 0.0f; valMax = std::max(0.05f, (vinf * 1.65f) / aSnd); farVal = vinf / aSnd; break;
+        case AeroVisMode::Helicity:
+            valMin = -vinf * vinf * 5.0f; valMax = vinf * vinf * 5.0f; farVal = 0.0f; break;
+        case AeroVisMode::TotalPressure:
+            valMin = 0.0f; valMax = 1.6f; farVal = 1.0f; break;
+        default:
+            aeroEffectiveSpeedRange(valMin, valMax);
+            farVal = vinf;
+            break;
+    }
+
+    const float spanU = std::max(1e-3f, uMax - uMin);
+    const float spanV = std::max(1e-3f, vMax - vMin);
+    const float licScale = 48.0f / std::max(spanU, spanV);
+
+    glDepthMask(GL_FALSE);
+    glUseProgram(s_gpuSliceProg);
+    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "model"), 1, GL_FALSE, modelMat4);
+    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "view"), 1, GL_FALSE, viewMat4);
+    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "projection"), 1, GL_FALSE, projMat4);
+    glUniform3f(glGetUniformLocation(s_gpuSliceProg, "uDomainMin"), lbmMinX, lbmMinY, lbmMinZ);
+    glUniform3f(glGetUniformLocation(s_gpuSliceProg, "uDomainMax"), lbmMaxX, lbmMaxY, lbmMaxZ);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uColorMap"), aeroColorMap);
+    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uValMin"), valMin);
+    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uValMax"), valMax);
+    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uAlpha"), alpha);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uEnableLIC"), aeroSliceLIC ? 1 : 0);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uUAxis"), uAxis);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uVAxis"), vAxis);
+    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uLicScale"), licScale);
+    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uFarVal"), farVal);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, s_gpuVolTex);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uVolTex"), 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_3D, s_gpuSolidTex);
+    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uSolidTex"), 1);
+
+    glBindVertexArray(s_gpuSliceVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, s_gpuSliceVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_3D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, 0);
+    glDepthMask(GL_TRUE);
+}
+
 void renderCFDSliceGL(unsigned int modelShaderProgram,
                       const float* modelMat4, const float* viewMat4, const float* projMat4,
                       float alpha) {
     if (modelShaderProgram == 0 || !modelMat4 || !viewMat4 || !projMat4) return;
+
+    if (aeroSliceGpuShader && lbmParams.enabled && lbmInitialized &&
+        lbmNx > 2 && lbmNy > 2 && lbmNz > 2) {
+        renderCFDSliceGpuGL(modelMat4, viewMat4, projMat4, alpha);
+        return;
+    }
 
     struct SliceCacheKey {
         int axis = -1;

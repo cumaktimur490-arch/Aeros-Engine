@@ -264,6 +264,36 @@ static void testProfiles() {
     std::filesystem::remove_all(tmp, ec);
 }
 
+static void testCameraBookmarksAndGpuSlice() {
+    std::printf("\n--- 7. Закладки камеры и настройки GPU-среза (v1.47.0) ---\n");
+    settingsResetDefaults();
+    g_aeroCameraBookmarks[1].valid = true;
+    g_aeroCameraBookmarks[1].pos = glm::vec3(1.5f, 2.5f, -3.5f);
+    g_aeroCameraBookmarks[1].front = glm::vec3(0.0f, 0.0f, -1.0f);
+    g_aeroCameraBookmarks[1].yawDeg = -45.0f;
+    g_aeroCameraBookmarks[1].pitchDeg = -12.0f;
+    g_aeroCameraBookmarks[1].fovDeg = 55.0f;
+    aeroSliceGpuShader = false;
+    aeroSliceLIC = true;
+
+    const std::string ini = "/tmp/aeros_bm_test.ini";
+    {
+        std::ofstream ofs(ini, std::ios::trunc);
+        settingsWrite(ofs);
+    }
+    settingsResetDefaults();
+    check(!g_aeroCameraBookmarks[1].valid && aeroSliceGpuShader && !aeroSliceLIC,
+          "сброс настроек очищает закладку камеры и возвращает флаги GPU-среза по умолчанию");
+    check(settingsRead(ini) > 0, "загрузка закладок камеры и GPU-среза из ini");
+    check(g_aeroCameraBookmarks[1].valid &&
+          std::fabs(g_aeroCameraBookmarks[1].pos.x - 1.5f) < 1e-4f &&
+          std::fabs(g_aeroCameraBookmarks[1].yawDeg - (-45.0f)) < 1e-4f &&
+          std::fabs(g_aeroCameraBookmarks[1].fovDeg - 55.0f) < 1e-4f &&
+          !aeroSliceGpuShader && aeroSliceLIC,
+          "закладка камеры 1 и флаги GPU-среза/LIC точно восстановлены");
+    std::remove(ini.c_str());
+}
+
 int main() {
     std::printf("=== Aeros Engine: реестр настроек (v1.32.0) ===\n");
     testTable();
@@ -272,6 +302,7 @@ int main() {
     testGarbage();
     testReset();
     testProfiles();
+    testCameraBookmarksAndGpuSlice();
 
     std::printf("\n=== настройки: проверок %d, провалов %d — %s ===\n",
                 g_checks, g_failed, g_failed == 0 ? "ВСЁ В ПОРЯДКЕ" : "ЕСТЬ ПРОВАЛЫ");

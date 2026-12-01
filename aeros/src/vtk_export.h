@@ -16,7 +16,37 @@
 #include <fstream>
 #include <cstdio>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <algorithm>
+
+namespace aeros_vtk {
+inline std::string base64Encode(const uint8_t* data, size_t len) {
+    static const char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2u) / 3u) * 4u);
+    for (size_t i = 0; i < len; i += 3u) {
+        const uint32_t b0 = data[i];
+        const uint32_t b1 = (i + 1u < len) ? data[i + 1u] : 0u;
+        const uint32_t b2 = (i + 2u < len) ? data[i + 2u] : 0u;
+        const uint32_t tri = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kTbl[(tri >> 18) & 0x3Fu]);
+        out.push_back(kTbl[(tri >> 12) & 0x3Fu]);
+        out.push_back((i + 1u < len) ? kTbl[(tri >> 6) & 0x3Fu] : '=');
+        out.push_back((i + 2u < len) ? kTbl[tri & 0x3Fu] : '=');
+    }
+    return out;
+}
+
+template <typename T>
+inline std::string encodeVtkBinaryArray(const std::vector<T>& arr) {
+    const uint32_t byteLen = (uint32_t)(arr.size() * sizeof(T));
+    std::vector<uint8_t> buf(sizeof(uint32_t) + byteLen);
+    std::memcpy(buf.data(), &byteLen, sizeof(uint32_t));
+    if (byteLen > 0) std::memcpy(buf.data() + sizeof(uint32_t), arr.data(), byteLen);
+    return base64Encode(buf.data(), buf.size());
+}
+} // namespace aeros_vtk
 
 struct CfdLineSample {
     float s = 0.0f;
@@ -109,8 +139,8 @@ inline bool exportCfdLineCSV(const std::string& path, const std::vector<CfdLineS
     return f.good();
 }
 
-// Экспорт объёмного поля LBM в XML VTK ImageData (.vti) для ParaView
-inline bool exportLbmVti(const std::string& path) {
+// Экспорт объёмного поля LBM в XML VTK ImageData (.vti) для ParaView (ASCII или Binary/Base64)
+inline bool exportLbmVti(const std::string& path, bool binary = false) {
     if (!lbmInitialized || lbmNx <= 0 || lbmNy <= 0 || lbmNz <= 0) return false;
     const size_t total = (size_t)lbmNx * (size_t)lbmNy * (size_t)lbmNz;
     if (lbmUxWorld.size() != total || lbmPressure.size() != total) return false;
@@ -118,40 +148,68 @@ inline bool exportLbmVti(const std::string& path) {
     if (!f) return false;
 
     f << "<?xml version=\"1.0\"?>\n"
-      << "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+      << "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n"
       << "  <ImageData WholeExtent=\"0 " << (lbmNx - 1) << " 0 " << (lbmNy - 1) << " 0 " << (lbmNz - 1)
       << "\" Origin=\"" << lbmMinX << " " << lbmMinY << " " << lbmMinZ
       << "\" Spacing=\"" << lbmCellSizeX << " " << lbmCellSizeY << " " << lbmCellSizeZ << "\">\n"
       << "    <Piece Extent=\"0 " << (lbmNx - 1) << " 0 " << (lbmNy - 1) << " 0 " << (lbmNz - 1) << "\">\n"
       << "      <PointData Vectors=\"Velocity\" Scalars=\"Pressure\">\n";
 
-    f << "        <DataArray type=\"Float32\" Name=\"Velocity\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (size_t i = 0; i < total; ++i) {
-        const float vx = std::isfinite(lbmUxWorld[i]) ? lbmUxWorld[i] : 0.0f;
-        const float vy = std::isfinite(lbmUyWorld[i]) ? lbmUyWorld[i] : 0.0f;
-        const float vz = std::isfinite(lbmUzWorld[i]) ? lbmUzWorld[i] : 0.0f;
-        f << vx << ' ' << vy << ' ' << vz << '\n';
-    }
-    f << "        </DataArray>\n";
-
-    f << "        <DataArray type=\"Float32\" Name=\"Pressure\" format=\"ascii\">\n";
-    for (size_t i = 0; i < total; ++i) {
-        f << (std::isfinite(lbmPressure[i]) ? lbmPressure[i] : 0.0f) << '\n';
-    }
-    f << "        </DataArray>\n";
-
-    if (lbmVorticityMag.size() == total) {
-        f << "        <DataArray type=\"Float32\" Name=\"Vorticity\" format=\"ascii\">\n";
+    if (binary) {
+        std::vector<float> vel(total * 3u);
+        std::vector<float> pres(total);
         for (size_t i = 0; i < total; ++i) {
-            f << (std::isfinite(lbmVorticityMag[i]) ? lbmVorticityMag[i] : 0.0f) << '\n';
+            vel[i*3u + 0u] = std::isfinite(lbmUxWorld[i]) ? lbmUxWorld[i] : 0.0f;
+            vel[i*3u + 1u] = std::isfinite(lbmUyWorld[i]) ? lbmUyWorld[i] : 0.0f;
+            vel[i*3u + 2u] = std::isfinite(lbmUzWorld[i]) ? lbmUzWorld[i] : 0.0f;
+            pres[i] = std::isfinite(lbmPressure[i]) ? lbmPressure[i] : 0.0f;
+        }
+        f << "        <DataArray type=\"Float32\" Name=\"Velocity\" NumberOfComponents=\"3\" format=\"binary\">\n"
+          << aeros_vtk::encodeVtkBinaryArray(vel) << "\n        </DataArray>\n"
+          << "        <DataArray type=\"Float32\" Name=\"Pressure\" format=\"binary\">\n"
+          << aeros_vtk::encodeVtkBinaryArray(pres) << "\n        </DataArray>\n";
+        if (lbmVorticityMag.size() == total) {
+            std::vector<float> vort(total);
+            for (size_t i = 0; i < total; ++i)
+                vort[i] = std::isfinite(lbmVorticityMag[i]) ? lbmVorticityMag[i] : 0.0f;
+            f << "        <DataArray type=\"Float32\" Name=\"Vorticity\" format=\"binary\">\n"
+              << aeros_vtk::encodeVtkBinaryArray(vort) << "\n        </DataArray>\n";
+        }
+        if (lbmIsSolid.size() == total) {
+            std::vector<int32_t> mask(total);
+            for (size_t i = 0; i < total; ++i) mask[i] = lbmIsSolid[i] ? 1 : 0;
+            f << "        <DataArray type=\"Int32\" Name=\"SolidMask\" format=\"binary\">\n"
+              << aeros_vtk::encodeVtkBinaryArray(mask) << "\n        </DataArray>\n";
+        }
+    } else {
+        f << "        <DataArray type=\"Float32\" Name=\"Velocity\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+        for (size_t i = 0; i < total; ++i) {
+            const float vx = std::isfinite(lbmUxWorld[i]) ? lbmUxWorld[i] : 0.0f;
+            const float vy = std::isfinite(lbmUyWorld[i]) ? lbmUyWorld[i] : 0.0f;
+            const float vz = std::isfinite(lbmUzWorld[i]) ? lbmUzWorld[i] : 0.0f;
+            f << vx << ' ' << vy << ' ' << vz << '\n';
         }
         f << "        </DataArray>\n";
-    }
 
-    if (lbmIsSolid.size() == total) {
-        f << "        <DataArray type=\"Int32\" Name=\"SolidMask\" format=\"ascii\">\n";
-        for (size_t i = 0; i < total; ++i) f << (lbmIsSolid[i] ? 1 : 0) << '\n';
+        f << "        <DataArray type=\"Float32\" Name=\"Pressure\" format=\"ascii\">\n";
+        for (size_t i = 0; i < total; ++i) {
+            f << (std::isfinite(lbmPressure[i]) ? lbmPressure[i] : 0.0f) << '\n';
+        }
         f << "        </DataArray>\n";
+
+        if (lbmVorticityMag.size() == total) {
+            f << "        <DataArray type=\"Float32\" Name=\"Vorticity\" format=\"ascii\">\n";
+            for (size_t i = 0; i < total; ++i) {
+                f << (std::isfinite(lbmVorticityMag[i]) ? lbmVorticityMag[i] : 0.0f) << '\n';
+            }
+            f << "        </DataArray>\n";
+        }
+
+        if (lbmIsSolid.size() == total) {
+            f << "        <DataArray type=\"Int32\" Name=\"SolidMask\" format=\"ascii\">\n";
+            for (size_t i = 0; i < total; ++i) f << (lbmIsSolid[i] ? 1 : 0) << '\n';
+            f << "        </DataArray>\n";
+        }
     }
 
     f << "      </PointData>\n"
@@ -161,8 +219,10 @@ inline bool exportLbmVti(const std::string& path) {
     return f.good();
 }
 
+inline bool exportLbmVtiBinary(const std::string& path) { return exportLbmVti(path, true); }
+
 // Экспорт поверхностной триангулированной модели в XML VTK PolyData (.vtp)
-inline bool exportSurfaceVtp(const std::string& path) {
+inline bool exportSurfaceVtp(const std::string& path, bool binary = false) {
     const size_t nVerts = g_vertices.size() / 3;
     const size_t nTris = nVerts / 3;
     if (nTris == 0) return false;
@@ -170,47 +230,80 @@ inline bool exportSurfaceVtp(const std::string& path) {
     if (!f) return false;
 
     f << "<?xml version=\"1.0\"?>\n"
-      << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+      << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">\n"
       << "  <PolyData>\n"
       << "    <Piece NumberOfPoints=\"" << nVerts << "\" NumberOfVerts=\"0\" NumberOfLines=\"0\" "
       << "NumberOfStrips=\"0\" NumberOfPolys=\"" << nTris << "\">\n"
       << "      <PointData";
     if (g_normals.size() == nVerts * 3) f << " Normals=\"Normals\"";
-    if (g_vertexColors.size() == nVerts * 3) f << " Scalars=\"ColorR\"";
+    if (g_vertexColors.size() == nVerts * 3) f << " Scalars=\"ColorRGB\"";
     f << ">\n";
 
-    if (g_normals.size() == nVerts * 3) {
-        f << "        <DataArray type=\"Float32\" Name=\"Normals\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+    if (binary) {
+        if (g_normals.size() == nVerts * 3) {
+            f << "        <DataArray type=\"Float32\" Name=\"Normals\" NumberOfComponents=\"3\" format=\"binary\">\n"
+              << aeros_vtk::encodeVtkBinaryArray(g_normals) << "\n        </DataArray>\n";
+        }
+        if (g_vertexColors.size() == nVerts * 3) {
+            f << "        <DataArray type=\"Float32\" Name=\"ColorRGB\" NumberOfComponents=\"3\" format=\"binary\">\n"
+              << aeros_vtk::encodeVtkBinaryArray(g_vertexColors) << "\n        </DataArray>\n";
+        }
+        std::vector<float> pts(g_vertices.begin(), g_vertices.begin() + (ptrdiff_t)(nVerts * 3));
+        std::vector<int32_t> conn(nTris * 3);
+        std::vector<int32_t> offs(nTris);
+        for (size_t t = 0; t < nTris; ++t) {
+            conn[t*3 + 0] = (int32_t)(t*3 + 0);
+            conn[t*3 + 1] = (int32_t)(t*3 + 1);
+            conn[t*3 + 2] = (int32_t)(t*3 + 2);
+            offs[t] = (int32_t)((t + 1) * 3);
+        }
+        f << "      </PointData>\n"
+          << "      <Points>\n"
+          << "        <DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"binary\">\n"
+          << aeros_vtk::encodeVtkBinaryArray(pts) << "\n        </DataArray>\n"
+          << "      </Points>\n"
+          << "      <Polys>\n"
+          << "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"binary\">\n"
+          << aeros_vtk::encodeVtkBinaryArray(conn) << "\n        </DataArray>\n"
+          << "        <DataArray type=\"Int32\" Name=\"offsets\" format=\"binary\">\n"
+          << aeros_vtk::encodeVtkBinaryArray(offs) << "\n        </DataArray>\n"
+          << "      </Polys>\n";
+    } else {
+        if (g_normals.size() == nVerts * 3) {
+            f << "        <DataArray type=\"Float32\" Name=\"Normals\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+            for (size_t i = 0; i < nVerts; ++i)
+                f << g_normals[i*3] << ' ' << g_normals[i*3+1] << ' ' << g_normals[i*3+2] << '\n';
+            f << "        </DataArray>\n";
+        }
+        if (g_vertexColors.size() == nVerts * 3) {
+            f << "        <DataArray type=\"Float32\" Name=\"ColorRGB\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+            for (size_t i = 0; i < nVerts; ++i)
+                f << g_vertexColors[i*3] << ' ' << g_vertexColors[i*3+1] << ' ' << g_vertexColors[i*3+2] << '\n';
+            f << "        </DataArray>\n";
+        }
+        f << "      </PointData>\n"
+          << "      <Points>\n"
+          << "        <DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n";
         for (size_t i = 0; i < nVerts; ++i)
-            f << g_normals[i*3] << ' ' << g_normals[i*3+1] << ' ' << g_normals[i*3+2] << '\n';
-        f << "        </DataArray>\n";
+            f << g_vertices[i*3] << ' ' << g_vertices[i*3+1] << ' ' << g_vertices[i*3+2] << '\n';
+        f << "        </DataArray>\n"
+          << "      </Points>\n"
+          << "      <Polys>\n"
+          << "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
+        for (size_t t = 0; t < nTris; ++t)
+            f << (t*3) << ' ' << (t*3 + 1) << ' ' << (t*3 + 2) << '\n';
+        f << "        </DataArray>\n"
+          << "        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n";
+        for (size_t t = 0; t < nTris; ++t) f << ((t + 1) * 3) << '\n';
+        f << "        </DataArray>\n"
+          << "      </Polys>\n";
     }
-    if (g_vertexColors.size() == nVerts * 3) {
-        f << "        <DataArray type=\"Float32\" Name=\"ColorRGB\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        for (size_t i = 0; i < nVerts; ++i)
-            f << g_vertexColors[i*3] << ' ' << g_vertexColors[i*3+1] << ' ' << g_vertexColors[i*3+2] << '\n';
-        f << "        </DataArray>\n";
-    }
-    f << "      </PointData>\n"
-      << "      <Points>\n"
-      << "        <DataArray type=\"Float32\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-    for (size_t i = 0; i < nVerts; ++i)
-        f << g_vertices[i*3] << ' ' << g_vertices[i*3+1] << ' ' << g_vertices[i*3+2] << '\n';
-    f << "        </DataArray>\n"
-      << "      </Points>\n"
-      << "      <Polys>\n"
-      << "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
-    for (size_t t = 0; t < nTris; ++t)
-        f << (t*3) << ' ' << (t*3 + 1) << ' ' << (t*3 + 2) << '\n';
-    f << "        </DataArray>\n"
-      << "        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n";
-    for (size_t t = 0; t < nTris; ++t) f << ((t + 1) * 3) << '\n';
-    f << "        </DataArray>\n"
-      << "      </Polys>\n"
-      << "    </Piece>\n"
+    f << "    </Piece>\n"
       << "  </PolyData>\n"
       << "</VTKFile>\n";
     return f.good();
 }
+
+inline bool exportSurfaceVtpBinary(const std::string& path) { return exportSurfaceVtp(path, true); }
 
 #endif // AEROS_VTK_EXPORT_H

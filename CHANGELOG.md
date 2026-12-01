@@ -5,6 +5,26 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.47.0] - 2026-11-22
+
+### Новое — GPU 3D-срез + LIC, авто-поляра Cl/Cd(alpha), PNG-скриншоты (OpenGL+Vulkan), бинарный VTK и оптимизации решателей
+
+- **GPU-шейдерный CFD-срез (OpenGL 3D-текстура) + LIC (`gl_utils.cpp`, `ui.cpp`):**
+  - Объёмное поле LBM и маска твёрдого тела загружаются в `GL_TEXTURE_3D` только при обновлении шага/режима; перемещение слайдера среза, смена оси, палитры и диапазона рисуют 1 квад без пересчёта сетки на CPU (с автоматическим откатом на `buildCFDSliceMesh` в аналитическом режиме и Vulkan).
+  - Встроенный режим **LIC (Line Integral Convolution)** в фрагментном шейдере для визуализации линий тока прямо по плоскости среза.
+- **Автоматическая аэродинамическая поляра $C_L(\alpha), C_D(\alpha)$ (`aero_polar.h`, `ui.cpp`):**
+  - Неблокирующий пошаговый прогон по сетке углов атаки (`alphaMin .. alphaMax` с шагом `alphaStep`) с авто-остановкой по сходимости $C_d$, живыми графиками `Cl(alpha)` и `Cd(alpha)`, таблицей точек и экспортом `aeros_polar.csv`.
+- **PNG-скриншоты в OpenGL и Vulkan (`png_writer.h`, `vulkan_renderer.{h,cpp}`, `main.cpp`):**
+  - Встроенный zero-dependency PNG-кодировщик `aeros_png::writePNG_RGBA` используется по умолчанию для `F5` и `Clean 3D Shot` (`Ctrl+Shift+S`).
+  - Реализовано чтение кадра из swapchain в Vulkan (`VulkanRenderer::captureScreenshotRGBA` через `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` и staging-буфер), включая чистый 3D-кадр без интерфейса.
+- **Бинарный Base64 VTK-экспорт и сохраняемые закладки камеры (`vtk_export.h`, `settings_table.inc`):**
+  - Добавлен компактный бинарный экспорт VTK XML (`format="binary"`, `header_type="UInt32"`) в `exportLbmVti(..., binary)` и `exportSurfaceVtp(..., binary)`.
+  - 4 слота закладок камеры (`g_aeroCameraBookmarks[0..3]`) и флаги `aeroSliceGpuShader` / `aeroSliceLIC` сохраняются в `aeros_settings.ini`.
+- **Оптимизации производительности решателей и вокселизации:**
+  - **FEM (`fem_solver.h`):** специализированные 8/24-DOF циклы в `FemOperator::apply` с прямой индексацией `nodes[a]*3`, буфер `FemPCGScratch` с предвычисленным `invDiag`, OpenMP-редукции в `femPCG` и повторное использование scratch в `femSolveModal`.
+  - **LBM CPU & CUDA (`lbm.cpp`, `kernel.cu`):** убраны избыточные проверки границ и добавлен `collapse(2)` в `computeLBMVorticityAndQImpl`; 3D-сетка блоков `dim3(8, 8, 4)` в `lbmD3Q19StepKernel` (без целочисленных `/` и `%`) и закреплённые host-буферы `cudaHostAlloc`/`cudaFreeHost` для ускорения D2H-копирования.
+  - **Вокселизация (`voxel_grid.cpp`):** быстрая отсечка по AABB `[minBB - cell, maxBB + cell]` до вызова `bvh.inside(...)`.
+
 ## [1.46.0] - 2026-11-22
 
 ### Новое — GPU CUDA D3Q19 LBM, FSI CFD→МКЭ, модальный анализ, импорт OBJ/PLY, Plot-Over-Line и VTK-экспорт
