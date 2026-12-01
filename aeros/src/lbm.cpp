@@ -109,6 +109,7 @@ struct LBMFieldState {
     int prevStep = -1;
     float prevKinetic = 0.0f;
     float prevMaxVelLB = 0.0f;
+    float massIntegral = 0.0f;
     int step = 0;
     float avgRho = 1.0f, avgKE = 0.0f, maxVelLB = 0.0f, maxVelWorld = 0.0f;
     float tke = 0.0f, convergence = 0.0f;
@@ -149,6 +150,7 @@ static bool computeControlVolumeForceWorldFrom(
 // и «Divergence detected» на ровном месте, и болтанка скорости вместо
 // установившегося решения.
 static int   sFluidCells = 1;
+static float s_syncMassIntegral = 0.0f;
 // v1.37.1 — расстояние (манхэттенское, по 6 соседям) до ближайшей твёрдой
 // ячейки, в ячейках, с насыщением на 255. Считается ОДИН раз при
 // инициализации, потому что это свойство геометрии, а не поля течения.
@@ -180,6 +182,7 @@ static std::vector<LBMTile> s_tiles;
 static int s_tileGrid[3] = {0, 0, 0};
 static int s_tileSpongeCfg = -1;
 static bool s_tileFlagshipCfg = false;
+static bool s_tileConvOutletCfg = false;
 static bool s_tilePeriodicXCfg = false;
 static bool s_tilePeriodicZCfg = false;
 static int s_tileAxisCfg = -1;
@@ -418,6 +421,15 @@ long long lbmFluidCellCount() { return (long long)sFluidCells; }
 float lbmGetResidualRho() { return lbmResidualRho; }
 float lbmGetResidualU() { return s_lastResidualU; }
 
+static inline float trtRelaxationMinus(float invTau) {
+    // Magic parameter Lambda = (tau+ - 0.5) * (tau- - 0.5) = 3/16,
+    // where tau+ = 1 / omega+ = 1 / invTau (AI_PHYSICS_CONTRACT §2.1).
+    const float tauPlus = (invTau > 1e-6f) ? (1.0f / invTau) : 1.0f;
+    const float m = tauPlus - 0.5f;
+    const float tauMinus = (std::fabs(m) > 1e-6f) ? (0.1875f / m + 0.5f) : 1.0f;
+    return 1.0f / std::max(0.05f, tauMinus);
+}
+
 static inline void collideCellMRT(float* __restrict cellF, float rho,
                                   float ueX, float ueY, float ueZ, float ueSqr,
                                   float invTau, bool hasForce, float Fx, float Fy, float Fz,
@@ -492,9 +504,7 @@ static inline void collideCellMRT(float* __restrict cellF, float rho,
     meq[17] = 0.0f;
     meq[18] = 0.0f;
 
-    const float mm = invTau - 0.5f;
-    const float denom = (std::fabs(mm) > 1e-6f) ? (0.1875f / mm + 0.5f) : 1.0f;
-    const float sQ = 1.0f / std::max(0.05f, denom);
+    const float sQ = trtRelaxationMinus(invTau);
     const float s[19] = {
         0.0f, 1.19f, 1.40f,
         0.0f, sQ, 0.0f, sQ, 0.0f, sQ,
@@ -690,8 +700,11 @@ static void rebuildLBMTiles() {
     computeFlowAxis(flowAxis, flowSign, flowDir);
     const int Nx = lbmNx, Ny = lbmNy, Nz = lbmNz;
     const int axisLen = (flowAxis == 0) ? Nx : ((flowAxis == 1) ? Ny : Nz);
-    const int spongeN = (lbmParams.useFlagshipBoundaries && !lbmParams.periodicX)
-                      ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3)) : 0;
+    const int spongeN = !lbmParams.periodicX
+                      ? (lbmParams.useFlagshipBoundaries
+                         ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3))
+                         : (lbmParams.useConvectiveOutlet ? std::max(0, std::min(4, axisLen / 4)) : 0))
+                      : 0;
 
     s_tileGrid[0] = (Nx + TILE_X - 1) / TILE_X;
     s_tileGrid[1] = (Ny + TILE_Y - 1) / TILE_Y;
@@ -758,6 +771,7 @@ static void rebuildLBMTiles() {
     }
     s_tileSpongeCfg = lbmParams.spongeLayers;
     s_tileFlagshipCfg = lbmParams.useFlagshipBoundaries;
+    s_tileConvOutletCfg = lbmParams.useConvectiveOutlet;
     s_tilePeriodicXCfg = lbmParams.periodicX;
     s_tilePeriodicZCfg = lbmParams.periodicZ;
     s_tileAxisCfg = flowAxis;
@@ -1442,6 +1456,7 @@ void initLBM() {
     lbmConverged = false;
     lbmCdConverged = false;
     lbmCdLastDelta = 1.0f;
+    s_syncMassIntegral = 0.0f;
     s_autoStopPrevCd = 0.0f;
     s_autoStopHasPrev = false;
     s_autoStopStableTicks = 0;
@@ -2037,6 +2052,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
     if (s_tiles.empty() ||
         s_tileSpongeCfg != lbmParams.spongeLayers ||
         s_tileFlagshipCfg != lbmParams.useFlagshipBoundaries ||
+        s_tileConvOutletCfg != lbmParams.useConvectiveOutlet ||
         s_tilePeriodicXCfg != lbmParams.periodicX ||
         s_tilePeriodicZCfg != lbmParams.periodicZ ||
         s_tileAxisCfg != flowAxis ||
@@ -2126,15 +2142,20 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
     const bool flagshipBC = lbmParams.useFlagshipBoundaries;
     const bool useBFL = lbmParams.useCurvedBoundary && ((int)s_lbmSDF.size() == total);
     const int axisLen = (flowAxis == 0) ? Nx : ((flowAxis == 1) ? Ny : Nz);
-    const int spongeN = (flagshipBC && !lbmParams.periodicX)
-                      ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3)) : 0;
-    const float spongeStr = std::max(0.0f, std::min(lbmParams.spongeStrength, 2.0f));
+    const int spongeN = !lbmParams.periodicX
+                      ? (flagshipBC
+                         ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3))
+                         : (lbmParams.useConvectiveOutlet ? std::max(0, std::min(4, axisLen / 4)) : 0))
+                      : 0;
+    const float spongeStr = flagshipBC
+                          ? std::max(0.0f, std::min(lbmParams.spongeStrength, 2.0f))
+                          : 0.45f;
     const float CsCfg = glm::clamp(std::isfinite(lbmParams.smagorinskyC) ? lbmParams.smagorinskyC : 0.12f, 0.0f, 0.3f);
     const float CwCfg = glm::clamp(std::isfinite(lbmParams.waleC) ? lbmParams.waleC : 0.325f, 0.0f, 0.6f);
 
     // Таблицы зеркального отражения по одной оси (для свободного скольжения на боковых стенках)
     static const int reflX[19] = { 0, 2,1, 3,4, 5,6, 10,9,8,7, 14,13,12,11, 15,16,17,18 };
-    static const int reflY[19] = { 0, 1,2, 4,3, 5,6, 9,10,7,8, 11,12,13,14, 17,18,15,16 };
+    static const int reflY[19] = { 0, 1,2, 4,3, 5,6, 9,10,7,8, 11,12,13,14, 18,17,16,15 };
     static const int reflZ[19] = { 0, 1,2, 3,4, 6,5, 7,8,9,10, 13,14,11,12, 17,18,15,16 };
 
     int offQ[19];
@@ -2143,6 +2164,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
 
     static float s_syncPrevKinetic = 0.0f;
     float& prevKinetic = st ? st->prevKinetic : s_syncPrevKinetic;
+    float& massIntRef = st ? st->massIntegral : s_syncMassIntegral;
     bool hasDiverged = false;
 
     for (int s = 0; s < steps; ++s) {
@@ -2464,12 +2486,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                                 collideCellRegularized(cellF, rho, ueX, ueY, ueZ, ueSqr, invTau, hasForce, Fx, Fy, Fz, negPops);
                             } else {
                                 const bool trt = (colMode == LBMCollisionMode::TRT);
-                                float sMinus = invTau;
-                                if (trt) {
-                                    const float m = invTau - 0.5f;
-                                    const float denom = (std::fabs(m) > 1e-6f) ? (0.1875f / m + 0.5f) : 1.0f;
-                                    sMinus = 1.0f / std::max(0.05f, denom);
-                                }
+                                const float sMinus = trt ? trtRelaxationMinus(invTau) : invTau;
                                 collideCellBGKOrTRT(cellF, rho, ueX, ueY, ueZ, ueSqr, invTau, trt, sMinus, hasForce, Fx, Fy, Fz, negPops);
                             }
 
@@ -2605,12 +2622,7 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                                 collideCellRegularized(cellF, rho, ueX, ueY, ueZ, ueSqr, invTau, hasForce, Fx, Fy, Fz, negPops);
                             } else {
                                 const bool trt = (colMode == LBMCollisionMode::TRT);
-                                float sMinus = invTau;
-                                if (trt) {
-                                    const float m = invTau - 0.5f;
-                                    const float denom = (std::fabs(m) > 1e-6f) ? (0.1875f / m + 0.5f) : 1.0f;
-                                    sMinus = 1.0f / std::max(0.05f, denom);
-                                }
+                                const float sMinus = trt ? trtRelaxationMinus(invTau) : invTau;
                                 collideCellBGKOrTRT(cellF, rho, ueX, ueY, ueZ, ueSqr, invTau, trt, sMinus, hasForce, Fx, Fy, Fz, negPops);
                             }
 
@@ -2779,6 +2791,41 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
 
         // 4) Вход и выход (SoA)
         if (!lbmParams.periodicX) {
+            // Guo (2002) Non-Equilibrium Extrapolation outlet with rho_ref = 1.0
+            // plus low-bandwidth global mass-conservation PI feedback (AI_PHYSICS_CONTRACT §2.2)
+            // so acoustic round-trip delay L/cs cannot excite density oscillations.
+            const float prevMassErr = (std::isfinite(avgRhoRef) && avgRhoRef > 0.5f && avgRhoRef < 1.5f)
+                                    ? (avgRhoRef - 1.0f) : 0.0f;
+            massIntRef = glm::clamp(massIntRef + 0.001f * prevMassErr, -0.05f, 0.05f);
+            const float outletRhoRef = glm::clamp(1.0f - 0.15f * prevMassErr - massIntRef, 0.94f, 1.06f);
+
+            auto applyNonEqOutlet = [&](int cellOut, int cellNb, int outAxis, int outSign) {
+                if (cellNb < 0 || cellNb >= total || solidPtr[cellNb] || groundPtr[cellNb]) return;
+                float rhoNb = 0.0f, uxNb = 0.0f, uyNb = 0.0f, uzNb = 0.0f;
+                for (int qi = 0; qi < Q; ++qi) {
+                    float v = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb];
+                    rhoNb += v;
+                    uxNb += v * (float)c[qi][0];
+                    uyNb += v * (float)c[qi][1];
+                    uzNb += v * (float)c[qi][2];
+                }
+                if (!std::isfinite(rhoNb) || rhoNb < 0.7f || rhoNb > 1.3f) rhoNb = 1.0f;
+                float invR = 1.0f / rhoNb;
+                uxNb *= invR; uyNb *= invR; uzNb *= invR;
+                float usNb = uxNb*uxNb + uyNb*uyNb + uzNb*uzNb;
+                if (usNb > 0.08f) { float sc = sqrtf(0.08f/usNb); uxNb*=sc; uyNb*=sc; uzNb*=sc; usNb = 0.08f; }
+                const float rhoOut = lbmParams.useConvectiveOutlet
+                                   ? (0.50f * rhoNb + 0.50f * outletRhoRef)
+                                   : outletRhoRef;
+                for (int qi = 0; qi < Q; ++qi) {
+                    if (c[qi][outAxis] * outSign >= 0) continue;
+                    float feqOut = equilibriumKernel(qi, rhoOut, uxNb, uyNb, uzNb, usNb);
+                    float feqNb  = equilibriumKernel(qi, rhoNb, uxNb, uyNb, uzNb, usNb);
+                    float fneq   = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb] - feqNb;
+                    fNextPtr[(size_t)qi * totalSz + (size_t)cellOut] = feqOut + fneq;
+                }
+            };
+
             if (flagshipBC) {
                 auto applyNonEqInlet = [&](int cellInlet, int cellNb) {
                     if (cellNb < 0 || cellNb >= total || solidPtr[cellNb] || groundPtr[cellNb]) {
@@ -2802,39 +2849,12 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     float usNb = uxNb*uxNb + uyNb*uyNb + uzNb*uzNb;
                     if (usNb > 0.09f) { float sc = sqrtf(0.09f/usNb); uxNb*=sc; uyNb*=sc; uzNb*=sc; usNb = 0.09f; }
                     float usIn = stepInUx*stepInUx + stepInUy*stepInUy + stepInUz*stepInUz;
-                    const float rhoIn = 0.65f * rhoNb + 0.35f * 1.0f;
+                    const float rhoIn = 0.20f * rhoNb + 0.80f * 1.0f;
                     for (int qi = 0; qi < Q; ++qi) {
                         float feqIn = equilibriumKernel(qi, rhoIn, stepInUx, stepInUy, stepInUz, usIn);
                         float feqNb = equilibriumKernel(qi, rhoNb, uxNb, uyNb, uzNb, usNb);
                         float fneq  = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb] - feqNb;
                         fNextPtr[(size_t)qi * totalSz + (size_t)cellInlet] = feqIn + fneq;
-                    }
-                };
-                auto applyNonEqOutlet = [&](int cellOut, int cellNb, int outAxis, int outSign) {
-                    if (cellNb < 0 || cellNb >= total || solidPtr[cellNb] || groundPtr[cellNb]) return;
-                    float rhoNb = 0.0f, uxNb = 0.0f, uyNb = 0.0f, uzNb = 0.0f;
-                    for (int qi = 0; qi < Q; ++qi) {
-                        float v = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb];
-                        rhoNb += v;
-                        uxNb += v * (float)c[qi][0];
-                        uyNb += v * (float)c[qi][1];
-                        uzNb += v * (float)c[qi][2];
-                    }
-                    if (!std::isfinite(rhoNb) || rhoNb < 0.7f || rhoNb > 1.3f) rhoNb = 1.0f;
-                    float invR = 1.0f / rhoNb;
-                    uxNb *= invR; uyNb *= invR; uzNb *= invR;
-                    float usNb = uxNb*uxNb + uyNb*uyNb + uzNb*uzNb;
-                    if (usNb > 0.08f) { float sc = sqrtf(0.08f/usNb); uxNb*=sc; uyNb*=sc; uzNb*=sc; usNb = 0.08f; }
-                    // Неотражающее выходное давление при конвективном выходе гасит
-                    // стартовую акустическую волну и не даёт ложного отрицательного drag.
-                    const float rhoOut = lbmParams.useConvectiveOutlet
-                                       ? (0.80f * rhoNb + 0.20f * 1.0f) : 1.0f;
-                    for (int qi = 0; qi < Q; ++qi) {
-                        if (c[qi][outAxis] * outSign >= 0) continue;
-                        float feqOut = equilibriumKernel(qi, rhoOut, uxNb, uyNb, uzNb, usNb);
-                        float feqNb  = equilibriumKernel(qi, rhoNb, uxNb, uyNb, uzNb, usNb);
-                        float fneq   = fNextPtr[(size_t)qi * totalSz + (size_t)cellNb] - feqNb;
-                        fNextPtr[(size_t)qi * totalSz + (size_t)cellOut] = feqOut + fneq;
                     }
                 };
 
@@ -2991,71 +3011,41 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                 }
 
                 if (lbmParams.useConvectiveOutlet) {
-                    float convCoeff = U0mag * 0.8f;
-                    if (convCoeff > 0.5f) convCoeff = 0.5f;
-                    if (convCoeff < 0.01f) convCoeff = 0.08f;
                     if (flowAxis == 0) {
-                        int ox = (flowSign > 0) ? Nx-1 : 0;
-                        int ix = (flowSign > 0) ? Nx-2 : 1;
-                        int ix2 = (flowSign > 0) ? Nx-3 : 2;
+                        const int ox = (flowSign > 0) ? Nx-1 : 0;
+                        const int ix = (flowSign > 0) ? Nx-2 : 1;
                         #ifdef _OPENMP
                         #pragma omp parallel for
                         #endif
                         for (int z = 0; z < Nz; ++z)
                             for (int y = 0; y < Ny; ++y) {
-                                int cellOut = (z*Ny + y)*Nx + ox;
-                                int cellIn = (z*Ny + y)*Nx + ix;
-                                int cellIn2 = (z*Ny + y)*Nx + ix2;
-                                if (solidPtr[cellOut] || groundPtr[cellOut]) continue;
-                                for (int qi = 0; qi < Q; ++qi) {
-                                    const size_t qBase = (size_t)qi * totalSz;
-                                    float fOut = fPtr[qBase + (size_t)cellOut];
-                                    float fIn = fPtr[qBase + (size_t)cellIn];
-                                    float fIn2 = (cellIn2>=0 && cellIn2<total) ? fPtr[qBase + (size_t)cellIn2] : fIn;
-                                    fNextPtr[qBase + (size_t)cellOut] = fOut + convCoeff*(fIn - fOut) + 0.15f*convCoeff*(fIn - fIn2);
-                                }
+                                const int cellOut = (z*Ny + y)*Nx + ox;
+                                if (!solidPtr[cellOut] && !groundPtr[cellOut])
+                                    applyNonEqOutlet(cellOut, (z*Ny + y)*Nx + ix, 0, flowSign);
                             }
                     } else if (flowAxis == 1) {
-                        int oy = (flowSign > 0) ? Ny-1 : 0;
-                        int iy = (flowSign > 0) ? Ny-2 : 1;
-                        int iy2 = (flowSign > 0) ? Ny-3 : 2;
+                        const int oy = (flowSign > 0) ? Ny-1 : 0;
+                        const int iy = (flowSign > 0) ? Ny-2 : 1;
                         #ifdef _OPENMP
                         #pragma omp parallel for
                         #endif
                         for (int z = 0; z < Nz; ++z)
                             for (int x = 0; x < Nx; ++x) {
-                                int cellOut = (z*Ny + oy)*Nx + x;
-                                int cellIn = (z*Ny + iy)*Nx + x;
-                                int cellIn2 = (z*Ny + iy2)*Nx + x;
-                                if (solidPtr[cellOut] || groundPtr[cellOut]) continue;
-                                for (int qi = 0; qi < Q; ++qi) {
-                                    const size_t qBase = (size_t)qi * totalSz;
-                                    float fOut = fPtr[qBase + (size_t)cellOut];
-                                    float fIn = fPtr[qBase + (size_t)cellIn];
-                                    float fIn2 = (cellIn2>=0 && cellIn2<total) ? fPtr[qBase + (size_t)cellIn2] : fIn;
-                                    fNextPtr[qBase + (size_t)cellOut] = fOut + convCoeff*(fIn-fOut) + 0.15f*convCoeff*(fIn-fIn2);
-                                }
+                                const int cellOut = (z*Ny + oy)*Nx + x;
+                                if (!solidPtr[cellOut] && !groundPtr[cellOut])
+                                    applyNonEqOutlet(cellOut, (z*Ny + iy)*Nx + x, 1, flowSign);
                             }
                     } else {
-                        int oz = (flowSign > 0) ? Nz-1 : 0;
-                        int iz = (flowSign > 0) ? Nz-2 : 1;
-                        int iz2 = (flowSign > 0) ? Nz-3 : 2;
+                        const int oz = (flowSign > 0) ? Nz-1 : 0;
+                        const int iz = (flowSign > 0) ? Nz-2 : 1;
                         #ifdef _OPENMP
                         #pragma omp parallel for
                         #endif
                         for (int y = 0; y < Ny; ++y)
                             for (int x = 0; x < Nx; ++x) {
-                                int cellOut = (oz*Ny + y)*Nx + x;
-                                int cellIn = (iz*Ny + y)*Nx + x;
-                                int cellIn2 = (iz2*Ny + y)*Nx + x;
-                                if (solidPtr[cellOut] || groundPtr[cellOut]) continue;
-                                for (int qi = 0; qi < Q; ++qi) {
-                                    const size_t qBase = (size_t)qi * totalSz;
-                                    float fOut = fPtr[qBase + (size_t)cellOut];
-                                    float fIn = fPtr[qBase + (size_t)cellIn];
-                                    float fIn2 = (cellIn2>=0 && cellIn2<total) ? fPtr[qBase + (size_t)cellIn2] : fIn;
-                                    fNextPtr[qBase + (size_t)cellOut] = fOut + convCoeff*(fIn-fOut) + 0.15f*convCoeff*(fIn-fIn2);
-                                }
+                                const int cellOut = (oz*Ny + y)*Nx + x;
+                                if (!solidPtr[cellOut] && !groundPtr[cellOut])
+                                    applyNonEqOutlet(cellOut, (iz*Ny + y)*Nx + x, 2, flowSign);
                             }
                     }
                 }

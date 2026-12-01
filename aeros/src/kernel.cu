@@ -682,6 +682,8 @@ static float*         g_hPinUx    = nullptr;
 static float*         g_hPinUy    = nullptr;
 static float*         g_hPinUz    = nullptr;
 static size_t         g_dLbmCells = 0;
+static float3*        g_dPartPos  = nullptr;
+static size_t         g_capPartPos = 0;
 
 __device__ __forceinline__ float lbmFeqDev(int q, float rho, float ux, float uy, float uz, float usqr) {
     const float cu = (float)d_lbmCx[q] * ux + (float)d_lbmCy[q] * uy + (float)d_lbmCz[q] * uz;
@@ -853,6 +855,7 @@ extern "C" void cudaLbmShutdown() {
     if (g_dLbmUx)    { cudaFree(g_dLbmUx);    g_dLbmUx = nullptr; }
     if (g_dLbmUy)    { cudaFree(g_dLbmUy);    g_dLbmUy = nullptr; }
     if (g_dLbmUz)    { cudaFree(g_dLbmUz);    g_dLbmUz = nullptr; }
+    if (g_dPartPos)  { cudaFree(g_dPartPos);  g_dPartPos = nullptr; g_capPartPos = 0; }
     g_dLbmCells = 0;
 }
 
@@ -918,7 +921,9 @@ extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
                     (unsigned int)((cfg->ny + 7) / 8),
                     (unsigned int)((cfg->nz + 3) / 4));
     for (int s = 0; s < steps; ++s) {
-        const int writeMacro = (s == steps - 1 && outRho && outUx && outUy && outUz) ? 1 : 0;
+        // Always refresh resident GPU macroscopic velocity fields on the final step of a batch
+        // so GPU particle advection can sample g_dLbmUx/Uy/Uz with zero host-device copies.
+        const int writeMacro = (s == steps - 1) ? 1 : 0;
         lbmD3Q19StepKernel<<<grid, block>>>(
             g_dLbmF0, g_dLbmF1, g_dLbmSolid,
             g_dLbmRho, g_dLbmUx, g_dLbmUy, g_dLbmUz,
@@ -958,6 +963,124 @@ extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
                    (e = cudaMemcpy(outUz,  g_dLbmUz,  total * sizeof(float), cudaMemcpyDeviceToHost)) != cudaSuccess) {
             cudaRecordErrorAt(e, __FILE__, __LINE__);
             cudaLbmShutdown();
+            return 0;
+        }
+    }
+    return 1;
+}
+
+__device__ __forceinline__ float3 sampleLbmVelDev(float3 p,
+                                                  const float* __restrict__ dUx,
+                                                  const float* __restrict__ dUy,
+                                                  const float* __restrict__ dUz,
+                                                  CudaLbmVelocityGrid g)
+{
+    const float3 freeU = make_float3(g.freeUx, g.freeUy, g.freeUz);
+    if (!dUx || !dUy || !dUz || g.nx < 2 || g.ny < 2 || g.nz < 2 || g.cellSize <= 0.0f) return freeU;
+
+    const float invCs = 1.0f / g.cellSize;
+    const float fx = (p.x - g.minX) * invCs - 0.5f;
+    const float fy = (p.y - g.minY) * invCs - 0.5f;
+    const float fz = (p.z - g.minZ) * invCs - 0.5f;
+    if (fx < 0.0f || fy < 0.0f || fz < 0.0f ||
+        fx >= (float)(g.nx - 1) || fy >= (float)(g.ny - 1) || fz >= (float)(g.nz - 1)) {
+        return freeU;
+    }
+
+    const int ix = (int)floorf(fx);
+    const int iy = (int)floorf(fy);
+    const int iz = (int)floorf(fz);
+    const float tx = fx - (float)ix;
+    const float ty = fy - (float)iy;
+    const float tz = fz - (float)iz;
+
+    const size_t nxy = (size_t)g.nx * (size_t)g.ny;
+    const size_t i000 = (size_t)iz * nxy + (size_t)iy * (size_t)g.nx + (size_t)ix;
+    const size_t i100 = i000 + 1;
+    const size_t i010 = i000 + (size_t)g.nx;
+    const size_t i110 = i010 + 1;
+    const size_t i001 = i000 + nxy;
+    const size_t i101 = i001 + 1;
+    const size_t i011 = i001 + (size_t)g.nx;
+    const size_t i111 = i011 + 1;
+
+    auto trilerp = [&](const float* __restrict__ fld) -> float {
+        const float c00 = fld[i000] * (1.0f - tx) + fld[i100] * tx;
+        const float c10 = fld[i010] * (1.0f - tx) + fld[i110] * tx;
+        const float c01 = fld[i001] * (1.0f - tx) + fld[i101] * tx;
+        const float c11 = fld[i011] * (1.0f - tx) + fld[i111] * tx;
+        const float c0  = c00 * (1.0f - ty) + c10 * ty;
+        const float c1  = c01 * (1.0f - ty) + c11 * ty;
+        return c0 * (1.0f - tz) + c1 * tz;
+    };
+
+    const float vx = trilerp(dUx) * g.velScale;
+    const float vy = trilerp(dUy) * g.velScale;
+    const float vz = trilerp(dUz) * g.velScale;
+    if (!isfinite(vx) || !isfinite(vy) || !isfinite(vz)) return freeU;
+    return make_float3(vx, vy, vz);
+}
+
+__global__ void updateParticlesLbmKernel(float3* __restrict__ pos,
+                                         int count, float dtSub, int substeps,
+                                         const float* __restrict__ dUx,
+                                         const float* __restrict__ dUy,
+                                         const float* __restrict__ dUz,
+                                         CudaLbmVelocityGrid g)
+{
+    const int idx = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (idx >= count) return;
+    float3 p = pos[idx];
+    for (int s = 0; s < substeps; ++s) {
+        const float3 k1 = sampleLbmVelDev(p, dUx, dUy, dUz, g);
+        const float3 p2 = make_float3(p.x + 0.5f * dtSub * k1.x, p.y + 0.5f * dtSub * k1.y, p.z + 0.5f * dtSub * k1.z);
+        const float3 k2 = sampleLbmVelDev(p2, dUx, dUy, dUz, g);
+        const float3 p3 = make_float3(p.x + 0.5f * dtSub * k2.x, p.y + 0.5f * dtSub * k2.y, p.z + 0.5f * dtSub * k2.z);
+        const float3 k3 = sampleLbmVelDev(p3, dUx, dUy, dUz, g);
+        const float3 p4 = make_float3(p.x + dtSub * k3.x, p.y + dtSub * k3.y, p.z + dtSub * k3.z);
+        const float3 k4 = sampleLbmVelDev(p4, dUx, dUy, dUz, g);
+        const float inv6 = dtSub / 6.0f;
+        p.x += inv6 * (k1.x + 2.0f * k2.x + 2.0f * k3.x + k4.x);
+        p.y += inv6 * (k1.y + 2.0f * k2.y + 2.0f * k3.y + k4.y);
+        p.z += inv6 * (k1.z + 2.0f * k2.z + 2.0f * k3.z + k4.z);
+    }
+    pos[idx] = p;
+}
+
+extern "C" int cudaUpdateParticlesLBM(float* hPosXYZ, int count, float dt, int substeps,
+                                      const CudaLbmVelocityGrid* grid, int uploadFromHost, int downloadToHost)
+{
+    if (count <= 0 || !grid || dt <= 0.0f || g_dLbmCells == 0 || !g_dLbmUx || !g_dLbmUy || !g_dLbmUz) {
+        return 0;
+    }
+    const size_t total = (size_t)grid->nx * (size_t)grid->ny * (size_t)grid->nz;
+    if (total != g_dLbmCells) return 0;
+
+    if (!ensureBuffer(&g_dPartPos, &g_capPartPos, (size_t)count)) return 0;
+    cudaError_t e;
+    if (uploadFromHost) {
+        if (!hPosXYZ) return 0;
+        e = cudaMemcpy(g_dPartPos, hPosXYZ, (size_t)count * sizeof(float3), cudaMemcpyHostToDevice);
+        if (e != cudaSuccess) { cudaRecordErrorAt(e, __FILE__, __LINE__); return 0; }
+    }
+
+    int clampedSub = (substeps < 1) ? 1 : (substeps > 8 ? 8 : substeps);
+    const float dtSub = dt / (float)clampedSub;
+    const int bs = 256;
+    const int nb = (count + bs - 1) / bs;
+    updateParticlesLbmKernel<<<nb, bs>>>(g_dPartPos, count, dtSub, clampedSub,
+                                         g_dLbmUx, g_dLbmUy, g_dLbmUz, *grid);
+    e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        cudaRecordErrorAt(e, __FILE__, __LINE__);
+        return 0;
+    }
+
+    if (downloadToHost) {
+        if (!hPosXYZ) return 0;
+        e = cudaMemcpy(hPosXYZ, g_dPartPos, (size_t)count * sizeof(float3), cudaMemcpyDeviceToHost);
+        if (e != cudaSuccess) {
+            cudaRecordErrorAt(e, __FILE__, __LINE__);
             return 0;
         }
     }

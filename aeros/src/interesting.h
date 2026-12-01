@@ -1,6 +1,7 @@
 #pragma once
 // v1.18.0 Interesting Features — шлирен, объемный дым, скачки, вихревые трубки, полет, LIC, акустика
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <vector>
 
 // --- Schlieren / Shadowgraph ---
@@ -89,18 +90,23 @@ glm::vec3 getVortexTubeColor(float helicity, float strength);
 std::vector<glm::vec3> traceVortexLine(const glm::vec3& seed, int maxSteps, float stepSize);
 
 // --- Flight Dynamics 6DOF ---
+// Coordinate Frame (AI_PHYSICS_CONTRACT §3.1):
+//   Right-handed inertial world frame (X: downstream/forward, Y: up, Z: starboard/right).
+//   Body orientation stored as unit quaternion `orientation` (body -> world),
+//   angular velocity `angVel` in body frame [rad/s], inertia tensor `inertia` in body frame [kg*m^2].
 struct FlightState {
-    glm::vec3 position;     // мировая позиция
-    glm::vec3 velocity;     // скорость
-    glm::vec3 acceleration; // ускорение
-    glm::vec3 angles;       // pitch, yaw, roll (rad)
-    glm::vec3 angVel;       // угловая скорость
-    glm::vec3 angAccel;     // угловое ускорение
-    float mass;
-    glm::mat3 inertia;      // тензор инерции
-    float thrust;
-    float altitude;
-    bool onGround;
+    glm::vec3 position;     // мировая позиция (м)
+    glm::vec3 velocity;     // линейная скорость в мировой СК (м/с)
+    glm::vec3 acceleration; // ускорение в мировой СК (м/с^2)
+    glm::quat orientation;  // единичный кватернион ориентации (body -> world)
+    glm::vec3 angles;       // углы Эйлера для UI: pitch(x), yaw(y), roll(z) [рад]
+    glm::vec3 angVel;       // угловая скорость в СК тела [рад/с]
+    glm::vec3 angAccel;     // угловое ускорение в СК тела [рад/с^2]
+    float mass;             // масса [кг]
+    glm::mat3 inertia;      // тензор инерции в СК тела [кг*м^2]
+    float thrust;           // тяга вдоль оси +X тела [Н]
+    float altitude;         // высота над землёй [м]
+    bool onGround;          // флаг контакта с землёй
 };
 
 extern FlightState g_flightState;

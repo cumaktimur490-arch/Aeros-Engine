@@ -119,7 +119,7 @@ hotkeys:
 # прогонов LBM на сетках до 56^3. В `all` входит, потому что именно он ловит
 # деградацию физики, которую остальные проверки не видят.
 validate:
-	g++ $(CXXFLAGS) validation_headless.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
+	g++ $(CXXFLAGS) validation_headless.cpp $(SRC)/interesting.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
 	    $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-validate -pthread
 	/tmp/aeros-test-validate

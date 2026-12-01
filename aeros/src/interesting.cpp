@@ -9,6 +9,7 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -545,93 +546,189 @@ glm::vec3 getVortexTubeColor(float helicity, float strength) {
 }
 
 // =====================================================
-// Flight Dynamics 6DOF — модель летит на основе сил
+// Flight Dynamics 6DOF (AI_PHYSICS_CONTRACT §3.1)
+// RK4 integration of position, velocity, unit quaternion orientation, and body angular velocity.
 // =====================================================
 void initFlightDynamics() {
     g_flightState.position = center + glm::vec3(0, maxDim*1.5f, 0);
     g_flightState.velocity = glm::vec3(flowSpeed, 0, 0);
     g_flightState.acceleration = glm::vec3(0);
+    g_flightState.orientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     g_flightState.angles = glm::vec3(0);
     g_flightState.angVel = glm::vec3(0);
     g_flightState.angAccel = glm::vec3(0);
     g_flightState.mass = aeroFlightMass;
     if (g_flightState.mass < 0.1f) g_flightState.mass = 1.0f;
-    g_flightState.inertia = glm::mat3(1.0f) * aeroFlightInertia;
+    const float Ibase = std::max(0.01f, aeroFlightInertia);
+    g_flightState.inertia = glm::mat3(
+        Ibase * 0.7f, 0.0f, 0.0f,
+        0.0f, Ibase * 1.2f, 0.0f,
+        0.0f, 0.0f, Ibase * 1.0f
+    );
     g_flightState.thrust = aeroFlightThrust;
-    g_flightState.altitude = g_flightState.position.y;
+    float groundY = g_voxMinY + aeroGroundHeight;
+    if (!std::isfinite(groundY)) groundY = minBB.y - maxDim * 0.1f;
+    g_flightState.altitude = g_flightState.position.y - groundY;
     g_flightState.onGround = false;
     aeroFlightPos = g_flightState.position;
     aeroFlightVel = g_flightState.velocity;
+    aeroFlightAngVel = g_flightState.angVel;
     aeroFlightAngles = g_flightState.angles;
-    std::cout << "[Interesting] Flight dynamics init mass=" << g_flightState.mass << " pos=" << g_flightState.position.x << "," << g_flightState.position.y << "," << g_flightState.position.z << std::endl;
+    aeroFlightVelocity = glm::length(g_flightState.velocity);
+    aeroFlightAltitude = g_flightState.altitude;
+    std::cout << "[Interesting] Flight dynamics init mass=" << g_flightState.mass
+              << " pos=" << g_flightState.position.x << "," << g_flightState.position.y << "," << g_flightState.position.z << std::endl;
 }
 
 void updateFlightDynamics(float dt, const glm::vec3& lift, const glm::vec3& drag, const glm::vec3& moment, const glm::vec3& cop) {
-    if (!aeroFlightMode) return;
+    if (!aeroFlightMode || dt <= 0.0f || !std::isfinite(dt)) return;
     if (dt > 0.1f) dt = 0.1f;
 
-    // Силы: lift + drag + thrust + gravity + ground reaction
-    glm::vec3 gravity(0, -9.81f * g_flightState.mass, 0);
-    glm::vec3 thrustDir = glm::vec3(1,0,0); // вдоль тела, упрощенно
-    // Поворачиваем thrust по yaw
-    float yaw = g_flightState.angles.y;
-    thrustDir = glm::vec3(cosf(yaw), 0, sinf(yaw));
-    glm::vec3 thrust = thrustDir * g_flightState.thrust;
+    g_flightState.mass = std::max(0.1f, aeroFlightMass);
+    g_flightState.thrust = std::max(0.0f, aeroFlightThrust);
 
-    glm::vec3 totalForce = lift + drag + thrust + gravity;
+    const float mass = g_flightState.mass;
+    glm::mat3 Ibody = g_flightState.inertia;
+    if (!std::isfinite(Ibody[0][0]) || std::abs(glm::determinant(Ibody)) < 1e-9f) {
+        const float Ibase = std::max(0.01f, aeroFlightInertia);
+        Ibody = glm::mat3(
+            Ibase * 0.7f, 0.0f, 0.0f,
+            0.0f, Ibase * 1.2f, 0.0f,
+            0.0f, 0.0f, Ibase * 1.0f
+        );
+        g_flightState.inertia = Ibody;
+    }
+    const glm::mat3 invIbody = glm::inverse(Ibody);
 
-    // Ground collision
     float groundY = g_voxMinY + aeroGroundHeight;
-    if (g_flightState.position.y < groundY + maxDim*0.2f) {
-        g_flightState.onGround = true;
-        if (g_flightState.velocity.y < 0) {
-            totalForce.y += -g_flightState.velocity.y * g_flightState.mass * 20.0f; // упругая реакция
-            g_flightState.velocity.y *= 0.3f; // демпфирование
+    if (!std::isfinite(groundY)) groundY = minBB.y - maxDim * 0.1f;
+    const float gearOffset = std::max(0.0f, maxDim) * 0.2f;
+    const float contactY = groundY + gearOffset;
+
+    // Spring-damper ground contact parameters scaled with mass
+    const float ks = 250.0f * mass;
+    const float cd = 2.0f * 0.75f * std::sqrt(ks * mass);
+
+    const glm::vec3 safeLift = (std::isfinite(lift.x) && std::isfinite(lift.y) && std::isfinite(lift.z)) ? lift : glm::vec3(0.0f);
+    const glm::vec3 safeDrag = (std::isfinite(drag.x) && std::isfinite(drag.y) && std::isfinite(drag.z)) ? drag : glm::vec3(0.0f);
+    const glm::vec3 safeMoment = (std::isfinite(moment.x) && std::isfinite(moment.y) && std::isfinite(moment.z)) ? moment : glm::vec3(0.0f);
+    const glm::vec3 safeCop = (std::isfinite(cop.x) && std::isfinite(cop.y) && std::isfinite(cop.z)) ? cop : center;
+    const glm::vec3 gravity(0.0f, -9.81f * mass, 0.0f);
+
+    const float windSpeed = std::sqrt(flowParams.vx*flowParams.vx + flowParams.vy*flowParams.vy + flowParams.vz*flowParams.vz);
+
+    struct Deriv {
+        glm::vec3 dPos;
+        glm::vec3 dVel;
+        glm::quat dQuat;
+        glm::vec3 dOmega;
+        glm::vec3 accel;
+        glm::vec3 angAccel;
+        bool onGround;
+    };
+
+    auto evalDeriv = [&](const glm::vec3& pos, const glm::vec3& vel, const glm::quat& qIn, const glm::vec3& omega) -> Deriv {
+        Deriv d{};
+        const glm::quat q = glm::normalize(qIn);
+
+        // Thrust along body +X axis transformed to world frame
+        const glm::vec3 thrustWorld = q * glm::vec3(g_flightState.thrust, 0.0f, 0.0f);
+        glm::vec3 totalForce = safeLift + safeDrag + thrustWorld + gravity;
+
+        // Ground reaction: spring-damper normal force + Coulomb friction (AI_PHYSICS_CONTRACT §3.1)
+        const float pen = pos.y - contactY; // <= 0 means penetrating ground
+        d.onGround = (pen <= 0.0f);
+        if (d.onGround) {
+            const float fn = std::max(0.0f, -ks * pen - cd * vel.y);
+            totalForce.y += fn;
+            const glm::vec3 vTan(vel.x, 0.0f, vel.z);
+            const float vTanMag = glm::length(vTan);
+            if (vTanMag > 1e-6f && fn > 0.0f) {
+                const float muF = (g_flightState.thrust > 1e-3f) ? 0.02f : 0.40f;
+                const glm::vec3 fFric = -muF * fn * (vTan / (vTanMag + 1e-4f));
+                totalForce += fFric;
+            }
         }
-        // Трение
-        g_flightState.velocity.x *= 0.98f;
-        g_flightState.velocity.z *= 0.98f;
-    } else {
-        g_flightState.onGround = false;
+
+        // Aerodynamic moment around CoM with smooth V -> 0 singularity protection
+        const float vAir = std::max(glm::length(vel), windSpeed);
+        const float momentFade = glm::clamp(vAir / 1e-3f, 0.0f, 1.0f);
+        const glm::vec3 rCop = safeCop - center;
+        glm::vec3 totalMomentWorld = (safeMoment + glm::cross(rCop, safeLift + safeDrag)) * momentFade;
+
+        // Convert world moment to body frame; optionally add physical auto-trim damping
+        glm::vec3 momentBody = glm::conjugate(q) * totalMomentWorld;
+        if (aeroFlightAutoTrim) {
+            const glm::vec3 euler = glm::eulerAngles(q);
+            momentBody -= omega * (2.0f * Ibody[0][0]);
+            momentBody.x -= euler.x * (5.0f * Ibody[0][0]);
+            momentBody.z -= euler.z * (5.0f * Ibody[2][2]);
+        }
+
+        // Rigid body Euler equation: I * dOmega/dt = M_body - omega x (I * omega)
+        const glm::vec3 Iomega = Ibody * omega;
+        const glm::vec3 angAcc = invIbody * (momentBody - glm::cross(omega, Iomega));
+
+        // Quaternion kinematics: dq/dt = 0.5 * q * (0, omega)
+        const glm::quat omegaQuat(0.0f, omega.x, omega.y, omega.z);
+        const glm::quat dq = 0.5f * (q * omegaQuat);
+
+        d.dPos = vel;
+        d.dVel = totalForce / mass;
+        d.dQuat = dq;
+        d.dOmega = angAcc;
+        d.accel = d.dVel;
+        d.angAccel = angAcc;
+        return d;
+    };
+
+    // Substep RK4 for unconditional stability on stiff ground contact
+    const int substeps = std::max(1, (int)std::ceil(dt / (1.0f / 240.0f)));
+    const float h = dt / (float)substeps;
+    glm::vec3 pos = g_flightState.position;
+    glm::vec3 vel = g_flightState.velocity;
+    glm::quat q = glm::normalize(g_flightState.orientation);
+    if (!std::isfinite(q.w) || !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z))
+        q = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    glm::vec3 omega = g_flightState.angVel;
+
+    Deriv lastD{};
+    for (int s = 0; s < substeps; ++s) {
+        const Deriv k1 = evalDeriv(pos, vel, q, omega);
+        const Deriv k2 = evalDeriv(pos + 0.5f * h * k1.dPos,
+                                   vel + 0.5f * h * k1.dVel,
+                                   q + 0.5f * h * k1.dQuat,
+                                   omega + 0.5f * h * k1.dOmega);
+        const Deriv k3 = evalDeriv(pos + 0.5f * h * k2.dPos,
+                                   vel + 0.5f * h * k2.dVel,
+                                   q + 0.5f * h * k2.dQuat,
+                                   omega + 0.5f * h * k2.dOmega);
+        const Deriv k4 = evalDeriv(pos + h * k3.dPos,
+                                   vel + h * k3.dVel,
+                                   q + h * k3.dQuat,
+                                   omega + h * k3.dOmega);
+
+        pos   += (h / 6.0f) * (k1.dPos   + 2.0f * k2.dPos   + 2.0f * k3.dPos   + k4.dPos);
+        vel   += (h / 6.0f) * (k1.dVel   + 2.0f * k2.dVel   + 2.0f * k3.dVel   + k4.dVel);
+        q      = glm::normalize(q + (h / 6.0f) * (k1.dQuat + 2.0f * k2.dQuat + 2.0f * k3.dQuat + k4.dQuat));
+        omega += (h / 6.0f) * (k1.dOmega + 2.0f * k2.dOmega + 2.0f * k3.dOmega + k4.dOmega);
+        lastD = k1;
     }
 
-    // Линейная динамика F=ma
-    g_flightState.acceleration = totalForce / g_flightState.mass;
-    g_flightState.velocity += g_flightState.acceleration * dt;
-    // Ограничение скорости
-    float maxV = 50.0f;
-    if (glm::length(g_flightState.velocity) > maxV) {
-        g_flightState.velocity = glm::normalize(g_flightState.velocity) * maxV;
-    }
-    g_flightState.position += g_flightState.velocity * dt;
-
-    // Угловая динамика M = I α
-    // Момент относительно центра масс
-    glm::vec3 rCop = cop - center;
-    glm::vec3 momentFromForces = glm::cross(rCop, lift + drag);
-    glm::vec3 totalMoment = moment + momentFromForces;
-
-    // Автотриммирование — стабилизация
-    if (aeroFlightAutoTrim) {
-        totalMoment -= g_flightState.angVel * 2.0f; // демпфирование
-        totalMoment.x -= g_flightState.angles.x * 5.0f; // pitch стабилизация
-        totalMoment.z -= g_flightState.angles.z * 5.0f; // roll стабилизация
-    }
-
-    g_flightState.angAccel = totalMoment / aeroFlightInertia;
-    g_flightState.angVel += g_flightState.angAccel * dt;
-    g_flightState.angVel *= 0.98f; // демпфирование
-    g_flightState.angles += g_flightState.angVel * dt;
-
-    // Ограничение углов
-    g_flightState.angles.x = glm::clamp(g_flightState.angles.x, glm::radians(-30.0f), glm::radians(30.0f));
-    g_flightState.angles.z = glm::clamp(g_flightState.angles.z, glm::radians(-45.0f), glm::radians(45.0f));
-
-    g_flightState.altitude = g_flightState.position.y - groundY;
+    g_flightState.position = pos;
+    g_flightState.velocity = vel;
+    g_flightState.orientation = q;
+    g_flightState.angVel = omega;
+    g_flightState.acceleration = lastD.accel;
+    g_flightState.angAccel = lastD.angAccel;
+    g_flightState.onGround = (pos.y <= contactY);
+    g_flightState.angles = glm::eulerAngles(q);
+    g_flightState.altitude = pos.y - groundY;
 
     // Обновляем глобальные для UI
     aeroFlightPos = g_flightState.position;
     aeroFlightVel = g_flightState.velocity;
+    aeroFlightAngVel = g_flightState.angVel;
     aeroFlightAngles = g_flightState.angles;
     aeroFlightVelocity = glm::length(g_flightState.velocity);
     aeroFlightAltitude = g_flightState.altitude;
@@ -644,10 +741,8 @@ void resetFlightDynamics() {
 glm::mat4 getFlightModelMatrix() {
     if (!aeroFlightMode) return glm::mat4(1.0f);
     glm::mat4 trans = glm::translate(glm::mat4(1.0f), g_flightState.position - center);
-    glm::mat4 rotY = glm::rotate(glm::mat4(1.0f), g_flightState.angles.y, glm::vec3(0,1,0));
-    glm::mat4 rotX = glm::rotate(glm::mat4(1.0f), g_flightState.angles.x, glm::vec3(1,0,0));
-    glm::mat4 rotZ = glm::rotate(glm::mat4(1.0f), g_flightState.angles.z, glm::vec3(0,0,1));
-    return trans * rotY * rotX * rotZ;
+    glm::mat4 rot = glm::mat4_cast(glm::normalize(g_flightState.orientation));
+    return trans * rot;
 }
 
 bool isFlightFlying() {

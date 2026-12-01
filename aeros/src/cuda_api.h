@@ -71,10 +71,25 @@ struct CudaLbmConfig {
     int   collisionMode; // 0=BGK, 1=TRT
 };
 
+// =====================================================
+// CUDA LBM Particle Advection (AI_PHYSICS_CONTRACT §4)
+// Samples resident g_dLbmUx/Uy/Uz in VRAM with trilinear interpolation
+// and integrates particle positions via RK4 up to 8 substeps/frame.
+// =====================================================
+struct CudaLbmVelocityGrid {
+    int   nx, ny, nz;
+    float minX, minY, minZ;
+    float cellSize;
+    float velScale;
+    float freeUx, freeUy, freeUz;
+};
+
 extern "C" int  cudaLbmAvailable();
 extern "C" int  cudaLbmInit(const unsigned char* solidMask, const float* fInit, const CudaLbmConfig* cfg);
 extern "C" int  cudaLbmStep(int steps, const CudaLbmConfig* cfg,
                             float* outRho, float* outUx, float* outUy, float* outUz);
 extern "C" void cudaLbmShutdown();
+extern "C" int  cudaUpdateParticlesLBM(float* hPosXYZ, int count, float dt, int substeps,
+                                       const CudaLbmVelocityGrid* grid, int uploadFromHost, int downloadToHost);
 
 #endif // CUDA_API_H

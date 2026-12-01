@@ -23,6 +23,7 @@
 #include "globals.h"
 #include "version.h"   // v1.36.0 — баннер теста из фактической версии
 #include "lbm.h"
+#include "interesting.h"
 #include "atmosphere.h"
 #include "voxel_grid.h"
 #include "flow_field.h"
@@ -287,6 +288,165 @@ int main() {
         check(ok && std::fabs(p - 2.0f) < 1e-3f && std::fabs(fe - 1.0f) < 1e-3f,
               "Ричардсон: порядок и экстраполяция совпадают с аналитикой");
         check(!richardson(1.0f, 1.0f, 1.0f, 2.0f, &p, &fe), "Ричардсон: одинаковые значения отвергаются");
+    }
+
+    // ---------------- сохранение массы на выходе (5500 шагов) ----------------
+    {
+        std::printf("\nСОХРАНЕНИЕ МАССЫ КАНАЛА (5500 шагов, Guo outlet + PI):\n");
+        const int Nx = 40, Ny = 20, Nz = 8;
+        g_voxNx = Nx; g_voxNy = Ny; g_voxNz = Nz;
+        g_voxMinX = -2.0f; g_voxMinY = -1.0f; g_voxMinZ = -0.4f;
+        g_voxMaxX =  2.0f; g_voxMaxY =  1.0f; g_voxMaxZ =  0.4f;
+        g_voxelData.assign((size_t)Nx * Ny * Nz, 0);
+        g_distanceField.assign((size_t)Nx * Ny * Nz, 0.0f);
+        for (int z = 0; z < Nz; ++z)
+            for (int x = 0; x < Nx; ++x) {
+                g_voxelData[(size_t)(z * Ny + 0) * Nx + x] = 1;
+                g_voxelData[(size_t)(z * Ny + (Ny - 1)) * Nx + x] = 1;
+            }
+        minBB = glm::vec3(-2.0f, -1.0f, -0.4f); maxBB = glm::vec3(2.0f, 1.0f, 0.4f);
+        center = glm::vec3(0.0f); maxDim = 4.0f;
+        voxelResolution = Nx;
+        flowSpeed = 1.0f; flowAzimuth = 0.0f; flowElevation = 0.0f;
+        lbmParams = LBMParams{};
+        lbmParams.enabled = true; lbmParams.U0 = 0.08f; lbmParams.tau = 0.6f;
+        lbmParams.useTurbulence = false; lbmParams.domainPadding = 0.0f;
+        lbmParams.autoViscosity = false; lbmParams.useConvectiveOutlet = true;
+        lbmParams.periodicX = false; lbmParams.periodicZ = true;
+        shutdownLBM(); initLBM();
+        for (int s = 0; s < 5500; ++s) stepLBMCPUEx(1, false);
+        double rhoSum = 0.0; long long cnt = 0;
+        for (size_t i = 0; i < lbmRho.size(); ++i) {
+            if (lbmIsSolid[i] || lbmIsGround[i]) continue;
+            rhoSum += lbmRho[i]; ++cnt;
+        }
+        const double avgRho = rhoSum / std::max(1LL, cnt);
+        const double drift = std::fabs(avgRho - 1.0);
+        std::printf("  avgRho=%.6f (дрейф %.5f%%)\n", avgRho, drift * 100.0);
+        check(std::isfinite(avgRho) && drift < 0.001,
+              "канал 5500 шагов: дрейф массы < 0.1 % (Guo outlet + PI)");
+        shutdownLBM();
+    }
+
+    // ---------------- обратная ступень Re = 100 (Armaly / Gartling) ----------------
+    {
+        std::printf("\nОБРАТНАЯ СТУПЕНЬ Re=100 (H/h=2, h=12, 216x26x8):\n");
+        const int Nx = 216, Ny = 26, Nz = 8;
+        const int h = 12, xStep = 24;
+        g_voxNx = Nx; g_voxNy = Ny; g_voxNz = Nz;
+        g_voxMinX = 0.0f; g_voxMinY = 0.0f; g_voxMinZ = 0.0f;
+        g_voxMaxX = (float)Nx; g_voxMaxY = (float)Ny; g_voxMaxZ = (float)Nz;
+        g_voxelData.assign((size_t)Nx * Ny * Nz, 0);
+        g_distanceField.assign((size_t)Nx * Ny * Nz, 0.0f);
+        for (int z = 0; z < Nz; ++z)
+            for (int y = 0; y < Ny; ++y)
+                for (int x = 0; x < Nx; ++x) {
+                    bool sol = (y == 0 || y == Ny - 1) || (x < xStep && y <= h);
+                    g_voxelData[(size_t)(z * Ny + y) * Nx + x] = sol ? 1 : 0;
+                }
+        minBB = glm::vec3(0.0f); maxBB = glm::vec3((float)Nx, (float)Ny, (float)Nz);
+        center = glm::vec3(0.5f * Nx, 0.5f * Ny, 0.5f * Nz); maxDim = (float)h;
+        voxelResolution = Nx;
+        flowSpeed = 5.0f; flowAzimuth = 0.0f; flowElevation = 0.0f;
+        lbmParams = LBMParams{};
+        lbmParams.enabled = true; lbmParams.U0 = 0.0526f;
+        lbmParams.tau = 0.5f + 3.0f * 0.05f * (float)(Ny - 2) / 100.0f; // nu=0.012
+        lbmParams.useTurbulence = false; lbmParams.domainPadding = 0.0f;
+        lbmParams.autoViscosity = false; lbmParams.periodicZ = true;
+        lbmParams.useTRT = true; lbmParams.useFlagshipBoundaries = true;
+        lbmParams.spongeLayers = 8; lbmParams.spongeStrength = 0.5f;
+        shutdownLBM(); initLBM();
+        for (int s = 0; s < 9000; ++s) stepLBMCPUEx(1, false);
+        double qLip = 0.0;
+        for (int y = h + 1; y <= Ny - 2; ++y) qLip += lbmUx[(size_t)( (Nz / 2) * Ny + y ) * Nx + (xStep - 1)];
+        const float reActual = (float)((qLip / (double)h) * (double)(Ny - 2) / (((double)lbmParams.tau - 0.5) / 3.0));
+        float xr = 0.0f;
+        const int zc = Nz / 2;
+        // Находим центр зоны обратного течения (u < 0), чтобы не спутать
+        // вторичный угловой вихрь у самой ступени с точкой присоединения xr.
+        int xMinU = xStep + 1;
+        float minU = 1e9f;
+        for (int x = xStep + 1; x < Nx - 4; ++x) {
+            const float u = lbmUx[(size_t)(zc * Ny + 1) * Nx + x];
+            if (u < minU) { minU = u; xMinU = x; }
+        }
+        for (int x = std::max(xStep + 2, xMinU); x < Nx - 4; ++x) {
+            const float u1 = lbmUx[(size_t)(zc * Ny + 1) * Nx + x];
+            const float u0 = lbmUx[(size_t)(zc * Ny + 1) * Nx + (x - 1)];
+            if (u0 <= 0.0f && u1 > 0.0f) {
+                const float frac = -u0 / std::max(1e-12f, u1 - u0);
+                xr = ((float)(x - 1) + frac) - (float)xStep;
+                break;
+            }
+        }
+        const float xrOverH = xr / (float)h;
+        std::printf("  Re_actual=%.1f, xr/h = %.3f (эталон 2.9..3.2 на мелкой сетке с параболич. входом), avgRho=%.5f, badPops=%lld\n",
+                    reActual, xrOverH, lbmAvgRho, lbmBadPops);
+        check(lbmBadPops == 0 && std::isfinite(lbmAvgRho) && std::fabs(lbmAvgRho - 1.0f) < 0.005f,
+              "обратная ступень Re=100: расчёт устойчив и масса сохранена");
+        check(xrOverH >= 2.50f && xrOverH <= 3.30f,
+              "обратная ступень Re=100: длина присоединения xr/h в диапазоне [2.50; 3.30]");
+        shutdownLBM();
+    }
+
+    // ---------------- 6-DoF RK4 динамика полёта (AI_PHYSICS_CONTRACT §3.1) ----------------
+    {
+        std::printf("\n6-DoF RK4 ДИНАМИКА ПОЛЁТА:\n");
+        center = glm::vec3(0.0f); maxDim = 2.0f;
+        g_voxMinY = -100.0f; aeroGroundHeight = 0.0f;
+        flowSpeed = 0.0f; flowParams = FlowParams{};
+        flowParams.vx = 0.0f; flowParams.vy = 0.0f; flowParams.vz = 0.0f;
+        aeroFlightMode = true;
+        aeroFlightMass = 2.0f;
+        aeroFlightThrust = 0.0f;
+        aeroFlightInertia = 1.0f;
+        aeroFlightAutoTrim = false;
+        initFlightDynamics();
+        g_flightState.position = glm::vec3(0.0f, 10.0f, 0.0f);
+        g_flightState.velocity = glm::vec3(0.0f);
+        g_flightState.angVel = glm::vec3(0.5f, 1.2f, -0.8f);
+        g_flightState.inertia = glm::mat3(0.7f,0,0, 0,1.4f,0, 0,0,1.0f);
+
+        const glm::vec3 L0 = g_flightState.orientation * (g_flightState.inertia * g_flightState.angVel);
+        const float E0 = 0.5f * glm::dot(g_flightState.angVel, g_flightState.inertia * g_flightState.angVel);
+        for (int i = 0; i < 480; ++i) {
+            updateFlightDynamics(1.0f / 240.0f, glm::vec3(0.0f, 9.81f * 2.0f, 0.0f),
+                                 glm::vec3(0.0f), glm::vec3(0.0f), center);
+        }
+        const glm::vec3 L1 = g_flightState.orientation * (g_flightState.inertia * g_flightState.angVel);
+        const float E1 = 0.5f * glm::dot(g_flightState.angVel, g_flightState.inertia * g_flightState.angVel);
+        const float qErr = std::fabs(glm::length(g_flightState.orientation) - 1.0f);
+        const float Lerr = glm::length(L1 - L0) / std::max(1e-9f, glm::length(L0));
+        const float Eerr = std::fabs(E1 - E0) / std::max(1e-9f, E0);
+        std::printf("  RK4 свободная прецессия (2 с): |d|q||=%.2e, |dL|/L=%.2e, |dE|/E=%.2e\n",
+                    qErr, Lerr, Eerr);
+        check(qErr < 1e-5f && Lerr < 1e-4f && Eerr < 1e-4f,
+              "6-DoF RK4: кватернион нормирован, момент импульса и энергия сохранены (< 1e-4)");
+
+        // Проверка защиты от сингулярности при V -> 0 (при удержании от гравитации)
+        g_flightState.velocity = glm::vec3(0.0f);
+        g_flightState.angVel = glm::vec3(0.0f);
+        updateFlightDynamics(1.0f / 240.0f, glm::vec3(0.0f, 9.81f * aeroFlightMass, 0.0f), glm::vec3(0.0f),
+                             glm::vec3(10.0f, 5.0f, 3.0f), center + glm::vec3(1.0f, 0.0f, 0.0f));
+        check(glm::length(g_flightState.angVel) < 1e-6f,
+              "6-DoF V->0: аэродинамический момент обнуляется при нулевой воздушной скорости");
+
+        // Пружинно-демпферный контакт с землёй + трение Кулона
+        g_voxMinY = 0.0f; aeroGroundHeight = 0.0f;
+        initFlightDynamics();
+        g_flightState.position = glm::vec3(0.0f, 0.35f, 0.0f);
+        g_flightState.velocity = glm::vec3(5.0f, -1.0f, 0.0f);
+        for (int i = 0; i < 240; ++i) {
+            updateFlightDynamics(1.0f / 240.0f, glm::vec3(0.0f), glm::vec3(0.0f),
+                                 glm::vec3(0.0f), center);
+        }
+        std::printf("  контакт с землёй (1 с): y=%.4f м, vx=%.3f м/с, vy=%.4f м/с, onGround=%d\n",
+                    g_flightState.position.y, g_flightState.velocity.x, g_flightState.velocity.y,
+                    (int)g_flightState.onGround);
+        check(g_flightState.onGround && g_flightState.position.y > 0.30f && g_flightState.position.y < 0.41f &&
+              std::fabs(g_flightState.velocity.y) < 0.02f && g_flightState.velocity.x < 1.5f && g_flightState.velocity.x > 0.0f,
+              "6-DoF земля: пружинно-демпферная опора и трение Кулона работают физично");
+        aeroFlightMode = false;
     }
 
     std::printf("\n=== ВАЛИДАЦИЯ: проверок %d, ошибок %d ===\n", g_checks, g_failed);

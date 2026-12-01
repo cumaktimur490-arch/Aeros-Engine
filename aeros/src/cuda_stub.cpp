@@ -101,3 +101,9 @@ extern "C" int cudaLbmStep(int steps, const CudaLbmConfig* cfg,
     return 0;
 }
 extern "C" void cudaLbmShutdown() {}
+extern "C" int cudaUpdateParticlesLBM(float* hPosXYZ, int count, float dt, int substeps,
+                                      const CudaLbmVelocityGrid* grid, int uploadFromHost, int downloadToHost) {
+    (void)hPosXYZ; (void)count; (void)dt; (void)substeps;
+    (void)grid; (void)uploadFromHost; (void)downloadToHost;
+    return 0;
+}
