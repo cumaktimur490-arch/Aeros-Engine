@@ -1426,6 +1426,91 @@ int main(int argc, char** argv) {
         aeroui::applyTheme(0);
     }
 
+    // =========================================================
+    section("15. Бенчмарк облёта камеры вокруг модели (CameraOrbitBenchmark)");
+    // =========================================================
+    {
+        CameraOrbitBenchmark bench;
+        bench.targetTurns = 2;
+        bench.speedDegPerSec = 180.0f;
+        bench.elevAmpDeg = 30.0f;
+        bench.elevBaseDeg = 10.0f;
+        bench.distScale = 2.5f;
+        bench.freezeFlow = true;
+        bench.restoreCameraOnStop = true;
+        bench.autoExitOnFinish = false;
+
+        const glm::vec3 modelCenter(1.0f, -0.5f, 2.0f);
+        const float modelDim = 2.0f;
+        const glm::vec3 initPos(1.0f, -0.5f, 7.0f);
+        const glm::vec3 initFront(0.0f, 0.0f, -1.0f);
+        const glm::vec3 initUp(0.0f, 1.0f, 0.0f);
+        const float initYaw = -90.0f, initPitch = 0.0f, initFov = 45.0f;
+
+        glm::vec3 pos = initPos, front = initFront, up = initUp;
+        float y = initYaw, p = initPitch, f = initFov;
+        const float savedFlowSpeed = flowSpeed, savedFlowAz = flowAzimuth;
+
+        bench.start(pos, front, up, y, p, f, modelCenter);
+        check(bench.active && bench.freezeFlow, "CameraOrbitBenchmark стартует с freezeFlow=true");
+
+        bool seenPx = false, seenNx = false, seenPz = false, seenNz = false;
+        bool seenAbove = false, seenBelow = false, allPosFinite = true;
+        double maxRadiusErr = 0.0;
+        double minAimDot = 1.0;
+        const double expectedRadius = (double)modelDim * 2.5;
+
+        bool done = false;
+        for (int stepIdx = 0; stepIdx < 400 && !done; ++stepIdx) {
+            const float dt = (stepIdx % 20 == 0) ? 0.040f : 0.016f;
+            done = bench.step(dt, modelCenter, modelDim, pos, front, up, y, p, f);
+            if (!done) {
+                const glm::vec3 rel = pos - modelCenter;
+                if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+                    allPosFinite = false;
+                maxRadiusErr = std::max(maxRadiusErr, std::fabs((double)glm::length(rel) - expectedRadius));
+                const glm::vec3 toC = glm::normalize(modelCenter - pos);
+                minAimDot = std::min(minAimDot, (double)glm::dot(front, toC));
+                if (rel.x > 0.5f) seenPx = true;
+                if (rel.x < -0.5f) seenNx = true;
+                if (rel.z > 0.5f) seenPz = true;
+                if (rel.z < -0.5f) seenNz = true;
+                if (rel.y > 0.5f) seenAbove = true;
+                if (rel.y < -0.2f) seenBelow = true;
+            }
+        }
+        check(done && !bench.active && bench.finished,
+              "бенчмарк завершается ровно после заданных 2 оборотов");
+        check(allPosFinite && maxRadiusErr < 1e-4,
+              "орбита камеры держит постоянную дистанцию до центра модели");
+        check(minAimDot > 0.9999,
+              "камера на каждом шаге направлена точно на центр модели");
+        check(seenPx && seenNx && seenPz && seenNz && seenAbove && seenBelow,
+              "облёт проходит все 4 стороны горизонта, а также сверху и снизу");
+        check(std::fabs(flowSpeed - savedFlowSpeed) < 1e-6f &&
+              std::fabs(flowAzimuth - savedFlowAz) < 1e-6f,
+              "параметры потока не изменяются во время облёта");
+        check(glm::length(pos - initPos) < 1e-4f && std::fabs(y - initYaw) < 1e-3f,
+              "после завершения прогона исходная камера восстанавливается");
+
+        const CameraBenchmarkSummary s = bench.computeSummary();
+        check(s.frames > 100 && s.avgFps > 30.0 && s.onePercentLowFps > 0.0 &&
+              s.onePercentLowFps <= s.avgFps &&
+              s.minMs <= s.avgMs && s.avgMs <= s.maxMs &&
+              s.minMs <= s.p95Ms && s.p95Ms <= s.maxMs,
+              "статистика бенчмарка (Avg FPS, 1% Low, P95, Max ms) согласована");
+
+        const std::string csvOut = "/tmp/aeros_test_cam_bench.csv";
+        std::remove(csvOut.c_str());
+        check(bench.saveCsv(csvOut, "OpenGL"), "CSV-отчёт бенчмарка записывается на диск");
+        std::ifstream cf(csvOut);
+        std::string hdr;
+        std::getline(cf, hdr);
+        check(hdr.find("Camera Orbit Benchmark") != std::string::npos,
+              "CSV-отчёт содержит заголовок и телеметрию");
+        std::remove(csvOut.c_str());
+    }
+
     ImGui::DestroyContext();
 
     std::printf("\n=== оболочка CAD/CAE: проверок %d, провалов %d — %s ===\n",

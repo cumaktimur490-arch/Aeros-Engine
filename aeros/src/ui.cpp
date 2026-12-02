@@ -47,6 +47,7 @@
 #include "framegen.h"
 #include "interesting.h"
 #include "lite_config.h"
+#include "camera_benchmark.h"
 #include "aeros_ui/aeros_ui_lua.h"
 #include "vtk_export.h"
 #include "aero_polar.h"
@@ -1336,6 +1337,88 @@ if (uiSelectedLeaf == 2 && ImGui::CollapsingHeader(_TR("Performance", "Прои�
         char overlay[64];
         snprintf(overlay, sizeof(overlay), "%s %.1f ms", _TR("Frame", "Кадр"), perfFrameMs);
         ImGui::PlotLines(_TR("Frame Time", "Время кадра"), frameHistory, 100, histIdx, overlay, 0, 100, ImVec2(0,60));
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(pal.accent, "%s", _TR("Camera Orbit Benchmark", "Бенчмарк облёта камеры"));
+    ImGui::TextDisabled("%s", _TR("Orbits camera around the model from all angles without modifying flow or solver.",
+                                  "Круговой облёт модели со всех сторон без изменения потоков и расчёта."));
+    {
+        CameraOrbitBenchmark& cb = cameraOrbitBench();
+        const bool hasModel = !g_vertices.empty();
+
+        if (!cb.active) {
+            ImGui::BeginDisabled(!hasModel);
+            if (ImGui::Button(_TR("Start Orbit Benchmark", "Запустить облёт"))) {
+                cb.autoExitOnFinish = false;
+                cb.start(cameraPos, cameraFront, cameraUp, yaw, pitch, fov, center);
+                debugLogAction("бенчмарк", "старт облёта камеры (%d об., %.0f град/с, freeze=%d)",
+                               cb.targetTurns, cb.speedDegPerSec, cb.freezeFlow ? 1 : 0);
+            }
+            ImGui::EndDisabled();
+            if (!hasModel) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", _TR("(load a model first)", "(сначала загрузите модель)"));
+            }
+        } else {
+            if (ImGui::Button(_TR("Stop Benchmark", "Остановить"))) {
+                cb.stop(cameraPos, cameraFront, cameraUp, yaw, pitch, fov);
+                debugLogAction("бенчмарк", "облёт камеры остановлен вручную (%d кадров)",
+                               (int)cb.frameMsHistory.size());
+            }
+            ImGui::SameLine();
+            ImGui::TextColored(pal.okCol, "%s", _TR("Running...", "Идёт прогон..."));
+        }
+
+        ImGui::BeginDisabled(cb.active);
+        ImGui::SliderInt(_TR("Turns (0 = continuous)", "Обороты (0 = цикл)"), &cb.targetTurns, 0, 10);
+        ImGui::SliderFloat(_TR("Orbit speed (deg/s)", "Скорость (град/с)"), &cb.speedDegPerSec, 15.0f, 360.0f, "%.0f");
+        ImGui::SliderFloat(_TR("Vertical sweep (deg)", "Обзор по вертикали (град)"), &cb.elevAmpDeg, 0.0f, 65.0f, "%.0f");
+        ImGui::SliderFloat(_TR("Distance (x size)", "Дистанция (x габарит)"), &cb.distScale, 1.0f, 6.0f, "%.2fx");
+        ImGui::Checkbox(_TR("Freeze flow & solver (camera-only)", "Не менять потоки (только камера)"), &cb.freezeFlow);
+        ImGui::Checkbox(_TR("Restore camera after run", "Вернуть камеру после прогона"), &cb.restoreCameraOnStop);
+        ImGui::EndDisabled();
+
+        if (cb.active) {
+            if (cb.targetTurns > 0) {
+                char pbuf[48];
+                std::snprintf(pbuf, sizeof(pbuf), "%.0f%%", cb.progressRatio() * 100.0f);
+                ImGui::ProgressBar(cb.progressRatio(), ImVec2(-1.0f, 0.0f), pbuf);
+            }
+            ImGui::Text("Az %.1f deg | El %.1f deg | %d %s | %.2f s",
+                        cb.currentAzimuthDeg, cb.currentElevDeg,
+                        (int)cb.frameMsHistory.size(), _TR("frames", "кадров"),
+                        cb.elapsedSec);
+        }
+
+        if (cb.hasResult()) {
+            const CameraBenchmarkSummary s = cb.computeSummary();
+            ImGui::Text("%s: %.1f FPS | 1%% Low: %.1f FPS",
+                        _TR("Average", "Среднее"), s.avgFps, s.onePercentLowFps);
+            ImGui::Text("Frame ms: %.2f avg | %.2f p95 | %.2f min | %.2f max (%d %s, %.2f s)",
+                        s.avgMs, s.p95Ms, s.minMs, s.maxMs,
+                        s.frames, _TR("frames", "кадров"), s.totalSec);
+
+            const int totalN = (int)cb.frameMsHistory.size();
+            const int showN = std::min(totalN, 180);
+            const float* ptr = cb.frameMsHistory.data() + (totalN - showN);
+            const float plotMax = (float)std::max(33.3, s.maxMs * 1.15);
+            ImGui::PlotLines("##camBenchPlot", ptr, showN, 0,
+                             _TR("Frame ms (orbit)", "Кадр, мс (облёт)"),
+                             0.0f, plotMax, ImVec2(-1.0f, 52.0f));
+
+            if (ImGui::Button(_TR("Save benchmark CSV", "Сохранить CSV бенчмарка"))) {
+                const std::string csvPath = "aeros_cam_bench.csv";
+                const char* rName = isRendererVulkan() ? "Vulkan" : "OpenGL";
+                if (cb.saveCsv(csvPath, rName)) {
+                    debugLogAction("бенчмарк", "сохранён CSV: %s", csvPath.c_str());
+                }
+            }
+            if (!cb.lastCsvPath.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", cb.lastCsvPath.c_str());
+            }
+        }
     }
 }
 

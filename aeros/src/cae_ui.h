@@ -62,6 +62,7 @@
 #include "results_view.h"
 #include "ui_layout.h"
 #include "ui_dock.h"
+#include "camera_benchmark.h"
 #include "aero_ui_theme.h"
 
 // -----------------------------------------------------
@@ -2259,6 +2260,26 @@ inline void caeDrawMainMenu(UiLayoutState& st) {
             if (ImGui::MenuItem(_TR("Maximize viewport", "Вид на всё окно"), "Ctrl+M", st.maximized)) {
                 st.maximized = !st.maximized;
                 caeLog(0, "интерфейс", "3D-вид: %s", st.maximized ? "на всё окно" : "в доке");
+            }
+            {
+                CameraOrbitBenchmark& cb = cameraOrbitBench();
+                const bool hasModel = !g_vertices.empty();
+                if (!cb.active) ImGui::BeginDisabled(!hasModel);
+                if (ImGui::MenuItem(_TR("Camera Orbit Benchmark", "Бенчмарк облёта камеры"),
+                                    nullptr, cb.active)) {
+                    if (cb.active) {
+                        cb.stop(cameraPos, cameraFront, cameraUp, yaw, pitch, fov);
+                        caeLog(0, "бенчмарк", "облёт камеры остановлен");
+                    } else if (hasModel) {
+                        cb.autoExitOnFinish = false;
+                        cb.start(cameraPos, cameraFront, cameraUp, yaw, pitch, fov, center);
+                        st.workspace = 0;
+                        uiSelectedLeaf = 2;
+                        caeLog(0, "бенчмарк", "запущен облёт камеры (%d об., %.0f град/с)",
+                               cb.targetTurns, cb.speedDegPerSec);
+                    }
+                }
+                if (!cb.active) ImGui::EndDisabled();
             }
             ImGui::Separator();
             if (ImGui::BeginMenu(_TR("Theme", "Тема оформления"))) {

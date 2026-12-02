@@ -48,6 +48,7 @@
 #include "model.h"
 #include "stl_loader.h"
 #include "voxel_grid.h"
+#include "camera_benchmark.h"
 #include "streamlines.h"
 #include "forces.h"
 #include "atmosphere.h"
@@ -587,6 +588,9 @@ int main(int argc, char** argv) {
     std::string cliPresimOut   = "logs";
     std::string cliPresimModel;
     bool  cliPresetExplicit = false;
+    bool  cliCamBench       = false;
+    int   cliCamBenchTurns  = 2;
+    float cliCamBenchSpeed  = 90.0f;
     for (int i=1; i<argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--vulkan" || arg == "-vulkan" || arg == "--vk") {
@@ -637,6 +641,12 @@ int main(int argc, char** argv) {
             cliPresimSpeed = (float)std::atof(argv[++i]);
         } else if (arg == "--presim-no-flagship") {
             cliPresimFlagship = false;
+        } else if (arg == "--cam-bench") {
+            cliCamBench = true;
+        } else if (arg == "--cam-bench-turns" && i+1 < argc) {
+            cliCamBenchTurns = std::max(0, std::atoi(argv[++i]));
+        } else if (arg == "--cam-bench-speed" && i+1 < argc) {
+            cliCamBenchSpeed = std::max(5.0f, (float)std::atof(argv[++i]));
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Aeros Engine v" AEROS_VERSION_STRING " — Airflow Visualization\n";
             std::cout << "Full: Vulkan+OpenGL, CUDA, FSR, FG, all features\n";
@@ -668,6 +678,9 @@ int main(int argc, char** argv) {
             std::cout << "  --presim-out DIR       — output folder for .md/.csv/.json (default logs)\n";
             std::cout << "  --presim-model FILE    — STL model for --presim (default analytical sphere)\n";
             std::cout << "  --presim-speed V       — freestream m/s for --presim\n";
+            std::cout << "  --cam-bench            — run camera-only 3D orbit benchmark around model (flow frozen), then exit\n";
+            std::cout << "  --cam-bench-turns N    — number of 360-deg turns for --cam-bench (default 2, 0 = loop)\n";
+            std::cout << "  --cam-bench-speed DEG  — angular speed in deg/s for --cam-bench (default 90)\n";
             std::cout << "  --help, -h        — this help\n";
             std::cout << "  model.stl         — STL file to load\n";
             std::cout << "Presets:\n";
@@ -1300,6 +1313,23 @@ int main(int argc, char** argv) {
         DBG_INFO("модель не задана — открыто главное меню");
     }
 
+    if (cliCamBench) {
+        if (g_vertices.empty()) {
+            loadDemoBody(0); // Сфера по умолчанию для --cam-bench
+        }
+        aeroStartScreen = false;
+        CameraOrbitBenchmark& cb = cameraOrbitBench();
+        cb.targetTurns = cliCamBenchTurns;
+        cb.speedDegPerSec = cliCamBenchSpeed;
+        cb.freezeFlow = true;
+        cb.autoExitOnFinish = (cliCamBenchTurns > 0);
+        cb.start(cameraPos, cameraFront, cameraUp, yaw, pitch, fov, center);
+        std::cout << "[CamBench] Started camera orbit benchmark: turns=" << cb.targetTurns
+                  << " speed=" << cb.speedDegPerSec << " deg/s (flow frozen)" << std::endl;
+        DBG_INFO("запущен бенчмарк облёта камеры (--cam-bench): оборотов %d, %.0f град/с",
+                 cb.targetTurns, cb.speedDegPerSec);
+    }
+
     // Окно показано и активировано выше — до диалога выбора модели
 
     float prevSpeed = flowSpeed;
@@ -1314,6 +1344,7 @@ int main(int argc, char** argv) {
 
     float autoRotateAngle = 0.0f;
     float lastInteractionTime = (float)glfwGetTime();
+    double prevBenchTimeSec = glfwGetTime();
 
     // v1.25.0 — проверяем CUDA до первого кадра: раньше ошибка GPU всплывала
     // внутри физики и молча портила расчёт. Теперь причина пишется в журнал,
@@ -1326,7 +1357,10 @@ int main(int argc, char** argv) {
         DBG_INFO("журнал физики пишется в %s", debugLogPhysicsFilePath().c_str());
 
     while (!glfwWindowShouldClose(window)) {
-        float currentFrame = (float)glfwGetTime();
+        const double nowSec = glfwGetTime();
+        const float rawFrameDt = (float)(nowSec - prevBenchTimeSec);
+        prevBenchTimeSec = nowSec;
+        float currentFrame = (float)nowSec;
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
         if (deltaTime > 0.1f)   deltaTime = 0.1f;
@@ -1342,7 +1376,27 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (autoRotate) {
+        processInput(window);
+
+        CameraOrbitBenchmark& camBench = cameraOrbitBench();
+        if (camBench.active) {
+            if (camBench.step(rawFrameDt, center, maxDim, cameraPos, cameraFront, cameraUp, yaw, pitch, fov)) {
+                const CameraBenchmarkSummary s = camBench.computeSummary();
+                std::cout << "[CamBench] Finished: frames=" << s.frames
+                          << " elapsed=" << s.totalSec << "s"
+                          << " avgFPS=" << s.avgFps
+                          << " low1%=" << s.onePercentLowFps
+                          << " avgMs=" << s.avgMs
+                          << " p95Ms=" << s.p95Ms
+                          << " minMs=" << s.minMs
+                          << " maxMs=" << s.maxMs << std::endl;
+                DBG_INFO("бенчмарк облёта камеры завершён: %d кадров за %.2f с | Avg %.1f FPS | 1%% Low %.1f FPS | Avg %.2f мс (P95 %.2f, Max %.2f)",
+                         s.frames, s.totalSec, s.avgFps, s.onePercentLowFps, s.avgMs, s.p95Ms, s.maxMs);
+                if (camBench.autoExitOnFinish) {
+                    glfwSetWindowShouldClose(window, true);
+                }
+            }
+        } else if (autoRotate) {
             // Pause auto-rotate if user interacted recently (v1.9.0 improvement)
             float timeSinceInteraction = currentFrame - lastInteractionTime;
             if (timeSinceInteraction > 2.0f) {
@@ -1351,8 +1405,6 @@ int main(int argc, char** argv) {
                 flowAzimuth = autoRotateAngle;
             }
         }
-
-        processInput(window);
         // v1.31.0 — пункт главного меню «Файл → Выход»: закрываем окно штатно,
         // тем же путём, что и Esc в processInput (сохранение настроек дальше по циклу).
         if (aeroExitRequested) {
@@ -1407,9 +1459,11 @@ int main(int argc, char** argv) {
 
         // v1.35.1 — пока модель не загружена (или открыто главное меню / окно свёрнуто),
         // физику не считаем: пустой домен LBM давал бы нули, NaN и лишнюю нагрузку.
+        // При активном бенчмарке камеры с freezeFlow=true потоки/физику не трогаем.
         const bool hasModel = !g_vertices.empty();
         const bool inspectFrozen = (physSimStage() == PhysSimStage::InspectReady);
-        const bool simActive = hasModel && !aeroStartScreen && !physSimIsRunning();
+        const bool benchFreezeFlow = camBench.active && camBench.freezeFlow;
+        const bool simActive = hasModel && !aeroStartScreen && !physSimIsRunning() && !benchFreezeFlow;
 
         if (simActive && !inspectFrozen && lbmParams.enabled) {
             // v1.9.0 adaptive LBM stepping — только в прежнем покадровом режиме:
@@ -1595,7 +1649,7 @@ int main(int argc, char** argv) {
         static bool prevSLAutoRng = aeroSliceAutoRange, prevSLSliceShow = (showSlicePlane && aeroShowSlice);
         static float prevSLVMin = aeroSliceVMin, prevSLVMax = aeroSliceVMax;
         bool needStreamlines = false;
-        if (hasModel && showStreamlines) {
+        if (hasModel && showStreamlines && !benchFreezeFlow) {
             const bool curSliceShow = (showSlicePlane && aeroShowSlice);
             if (fabs(prevSpeed-flowSpeed) > 1e-3f ||
                 fabs(prevAz-flowAzimuth) > 0.5f ||
