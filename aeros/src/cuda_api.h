@@ -68,7 +68,32 @@ struct CudaLbmConfig {
     int   useConvectiveOutlet;
     int   spongeLayers;
     float spongeStrength;
-    int   collisionMode; // 0=BGK, 1=TRT
+    int   collisionMode;      // 0=BGK, 1=TRT, 2=MRT, 3=Regularized
+    int   turbulenceModel;    // 0=Smagorinsky, 1=WALE
+    float waleC;
+    int   periodicX;
+    int   periodicZ;
+    int   useCurvedBoundary;  // Bouzidi-Firdaouss-Lallemand (BFL)
+    int   useWallModel;       // Werner-Wengle (1993) wall model
+    float nuOverDy;           // nuPhys / dxPhys for Werner-Wengle
+    float velScale;           // physical velScale [m/s per LB unit]
+    float rhoOut;             // Guo (2002) outlet target density (PI controller)
+    const float* sdfHost;     // optional host SDF (nx*ny*nz) uploaded in cudaLbmInit
+
+    // Связка №1: FP16 хранение g_i = f_i - w_i, 2 cudaStream_t DMA, GPU movingBody + GPU MEM
+    int    useFp16;                // 1 = __half g_i=f_i-w_i в VRAM, арифметика в FP32
+    int    asyncFieldDownload;     // 1 = асинхронная выгрузка 3D-полей через второй cudaStream_t
+    int    computeMem;             // 1 = редукция MEM силы/момента в VRAM (48 байт D2H)
+    double* outMemForceMoment;     // опц. [Fx, Fy, Fz, Mx, My, Mz] в решёточных единицах
+    int*   outMemValid;            // 1 если outMemForceMoment обновлён
+    int*   outFieldsUpdated;       // 1 если outRho/Ux/Uy/Uz обновлены новым DMA-снимком
+    float  comCell[3];             // центр масс в ячейках домена для расчёта момента MEM
+    int    movingBodyActive;       // 1 = перевокселизация по g_dDist + скорость стенки на GPU
+    float  movingWorldToBody[16];  // обратная матрица позы (column-major 4x4)
+    float  movingLinVelLB[3];      // линейная скорость тела в ед. решётки
+    float  movingAngVelLB[3];      // угловая скорость тела в ед. решётки
+    float  domainMin[3];           // lbmMinX, lbmMinY, lbmMinZ
+    float  domainCellSize[3];      // lbmCellSizeX, lbmCellSizeY, lbmCellSizeZ
 };
 
 // =====================================================

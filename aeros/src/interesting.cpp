@@ -6,6 +6,8 @@
 #include "forces.h"
 #include "voxel_grid.h"
 #include "atmosphere.h"
+#include "cuda_api.h"
+#include "debug_log.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -297,20 +299,157 @@ ExpansionFanData computePrandtlMeyerFan(float mach1, float deflectionDeg) {
 }
 
 // =====================================================
-// Volumetric Smoke Tunnel — эйлерова сетка + лагранжевы частицы
+// Volumetric Smoke Tunnel — лагранжевы частицы с GPU (CUDA) / CPU RK4 адвекцией
 // =====================================================
+static std::vector<float> s_smokePosXYZ;
+static int s_smokeSpawnSeq = 0;
+
 void initSmokeTunnel() {
     g_smokeParticles.clear();
     g_smokeDensityField.clear();
+    s_smokePosXYZ.clear();
+    s_smokeSpawnSeq = 0;
 }
 
-void updateSmokeTunnel(float) {
-    g_smokeParticles.clear();
+void updateSmokeTunnel(float dt) {
+    if (!aeroVolumetricEnabled) {
+        if (!g_smokeParticles.empty()) g_smokeParticles.clear();
+        return;
+    }
+    if (!std::isfinite(dt) || dt <= 0.0f) return;
+    const float dtStep = glm::clamp(dt, 1e-4f, 0.05f);
+
+    const float Lref = (std::isfinite(maxDim) && maxDim > 1e-4f) ? maxDim : 1.0f;
+    const glm::vec3 domMin = lbmInitialized
+        ? glm::vec3(lbmMinX, lbmMinY, lbmMinZ)
+        : (center - glm::vec3(2.5f * Lref));
+    const glm::vec3 domMax = lbmInitialized
+        ? glm::vec3(lbmMaxX, lbmMaxY, lbmMaxZ)
+        : (center + glm::vec3(2.5f * Lref));
+
+    const float az = glm::radians(std::isfinite(flowAzimuth) ? flowAzimuth : 0.0f);
+    const float el = glm::radians(std::isfinite(flowElevation) ? flowElevation : 0.0f);
+    glm::vec3 fdir(std::cos(el) * std::cos(az), std::sin(el), std::cos(el) * std::sin(az));
+    const float fdLen = glm::length(fdir);
+    fdir = (fdLen > 1e-6f) ? (fdir / fdLen) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+    glm::vec3 upRef = (std::fabs(fdir.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
+    glm::vec3 right = glm::normalize(glm::cross(upRef, fdir));
+    glm::vec3 up    = glm::normalize(glm::cross(fdir, right));
+
+    const int nInj = glm::clamp(aeroSmokeInjectors, 1, 32);
+    const int maxParticles = std::min(2400, std::max(64, nInj * 128));
+    if ((int)g_smokeParticles.capacity() < maxParticles) {
+        g_smokeParticles.reserve((size_t)maxParticles);
+        s_smokePosXYZ.reserve((size_t)maxParticles * 3);
+    }
+
+    const glm::vec3 domSize = glm::max(domMax - domMin, glm::vec3(1e-3f));
+    // Compute exact distance from center to domain boundary along -fdir
+    float maxBack = 1e9f;
+    for (int ax = 0; ax < 3; ++ax) {
+        if (fdir[ax] > 1e-4f)       maxBack = std::min(maxBack, (center[ax] - domMin[ax]) / fdir[ax]);
+        else if (fdir[ax] < -1e-4f) maxBack = std::min(maxBack, (center[ax] - domMax[ax]) / fdir[ax]);
+    }
+    const float spawnDist = std::min(1.25f * Lref, 0.80f * std::max(0.05f * Lref, maxBack));
+    const glm::vec3 rakeCenter = center - fdir * spawnDist;
+    const float spanUp = std::fabs(up.x) * domSize.x + std::fabs(up.y) * domSize.y + std::fabs(up.z) * domSize.z;
+    const float rakeHalf = std::min(0.65f * Lref, 0.35f * spanUp);
+    const float speedMag = (std::isfinite(flowSpeed) && flowSpeed > 0.01f) ? flowSpeed : 10.0f;
+    const float lifeEst = std::max(0.5f, (4.0f * Lref) / speedMag);
+    const float dens0 = glm::clamp(std::isfinite(aeroSmokeDensity) ? aeroSmokeDensity : 1.0f, 0.1f, 2.5f);
+
+    const int perTickBudget = std::min(nInj * 2, maxParticles - (int)g_smokeParticles.size());
+    for (int k = 0; k < perTickBudget; ++k) {
+        const int idx = s_smokeSpawnSeq++;
+        const int row = idx % nInj;
+        const float tRow = (nInj > 1) ? ((float)row / (float)(nInj - 1) - 0.5f) : 0.0f;
+        const float jitter = std::min(0.03f * Lref, 0.10f * domSize.z) * std::sin((float)idx * 1.618034f);
+        glm::vec3 p0 = rakeCenter + up * (tRow * 2.0f * rakeHalf) + right * jitter;
+        p0 = glm::clamp(p0, domMin + 0.02f * domSize, domMax - 0.02f * domSize);
+        SmokeParticle sp{};
+        sp.pos = p0;
+        sp.vel = fdir * speedMag;
+        sp.density = dens0;
+        sp.temperature = airTemperature;
+        sp.age = 0.0f;
+        sp.lifetime = lifeEst;
+        g_smokeParticles.push_back(sp);
+    }
+
+    const int n = (int)g_smokeParticles.size();
+    if (n == 0) return;
+
+    bool gpuMoved = false;
+    CudaLbmVelocityGrid grid{};
+    if (useCUDA && lbmIsGpuActive() && lbmGetCudaVelocityGrid(grid)) {
+        s_smokePosXYZ.resize((size_t)n * 3);
+        for (int i = 0; i < n; ++i) {
+            s_smokePosXYZ[(size_t)i * 3 + 0] = g_smokeParticles[i].pos.x;
+            s_smokePosXYZ[(size_t)i * 3 + 1] = g_smokeParticles[i].pos.y;
+            s_smokePosXYZ[(size_t)i * 3 + 2] = g_smokeParticles[i].pos.z;
+        }
+        if (cudaUpdateParticlesLBM(s_smokePosXYZ.data(), n, dtStep, 4, &grid, 1, 1)) {
+            for (int i = 0; i < n; ++i) {
+                const glm::vec3 oldP = g_smokeParticles[i].pos;
+                const glm::vec3 newP(s_smokePosXYZ[(size_t)i * 3 + 0],
+                                     s_smokePosXYZ[(size_t)i * 3 + 1],
+                                     s_smokePosXYZ[(size_t)i * 3 + 2]);
+                g_smokeParticles[i].pos = newP;
+                g_smokeParticles[i].vel = (newP - oldP) / dtStep;
+            }
+            gpuMoved = true;
+        } else {
+            char cErr[512] = {0};
+            if (cudaConsumeError(cErr, sizeof(cErr))) {
+                DBG_PHYS("Smoke CUDA advection fallback -> CPU: %s", cErr);
+            }
+        }
+    }
+
+    if (!gpuMoved) {
+        const float halfDt = 0.5f * dtStep;
+        const float inv6Dt = dtStep / 6.0f;
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) if(n >= 128)
+        #endif
+        for (int i = 0; i < n; ++i) {
+            const glm::vec3 p = g_smokeParticles[i].pos;
+            const glm::vec3 k1 = computeVelocityFieldCPU(p, flowParams);
+            const glm::vec3 k2 = computeVelocityFieldCPU(p + halfDt * k1, flowParams);
+            const glm::vec3 k3 = computeVelocityFieldCPU(p + halfDt * k2, flowParams);
+            const glm::vec3 k4 = computeVelocityFieldCPU(p + dtStep * k3, flowParams);
+            const glm::vec3 vMean = (k1 + 2.0f * k2 + 2.0f * k3 + k4) * (1.0f / 6.0f);
+            g_smokeParticles[i].pos = p + inv6Dt * (k1 + 2.0f * k2 + 2.0f * k3 + k4);
+            g_smokeParticles[i].vel = vMean;
+        }
+    }
+
+    const float diss = glm::clamp(std::isfinite(aeroSmokeDissipation) ? aeroSmokeDissipation : 0.2f, 0.0f, 5.0f);
+    const float decay = std::exp(-diss * dtStep);
+    const bool hasSDF = !g_distanceField.empty() && g_voxNx > 0;
+    size_t writeIdx = 0;
+    for (int i = 0; i < n; ++i) {
+        SmokeParticle& sp = g_smokeParticles[i];
+        sp.age += dtStep;
+        sp.density *= decay;
+        if (!std::isfinite(sp.pos.x) || !std::isfinite(sp.pos.y) || !std::isfinite(sp.pos.z)) continue;
+        if (sp.age >= sp.lifetime || sp.density < 0.02f) continue;
+        if (sp.pos.x < domMin.x || sp.pos.x > domMax.x ||
+            sp.pos.y < domMin.y || sp.pos.y > domMax.y ||
+            sp.pos.z < domMin.z || sp.pos.z > domMax.z) continue;
+        if (hasSDF && sampleSDFCPU(sp.pos) <= 0.0f) continue;
+        if (writeIdx != (size_t)i) g_smokeParticles[writeIdx] = sp;
+        ++writeIdx;
+    }
+    g_smokeParticles.resize(writeIdx);
 }
 
 void shutdownSmokeTunnel() {
     g_smokeParticles.clear();
     g_smokeDensityField.clear();
+    s_smokePosXYZ.clear();
+    s_smokeSpawnSeq = 0;
 }
 
 glm::vec3 sampleSmokeDensity(const glm::vec3& pos) {
@@ -653,7 +792,7 @@ void updateFlightDynamics(float dt, const glm::vec3& lift, const glm::vec3& drag
         // Aerodynamic moment around CoM with smooth V -> 0 singularity protection
         const float vAir = std::max(glm::length(vel), windSpeed);
         const float momentFade = glm::clamp(vAir / 1e-3f, 0.0f, 1.0f);
-        const glm::vec3 rCop = safeCop - center;
+        const glm::vec3 rCop = lbmIsMovingBodyActive() ? glm::vec3(0.0f) : (safeCop - center);
         glm::vec3 totalMomentWorld = (safeMoment + glm::cross(rCop, safeLift + safeDrag)) * momentFade;
 
         // Convert world moment to body frame; optionally add physical auto-trim damping
@@ -740,9 +879,10 @@ void resetFlightDynamics() {
 
 glm::mat4 getFlightModelMatrix() {
     if (!aeroFlightMode) return glm::mat4(1.0f);
-    glm::mat4 trans = glm::translate(glm::mat4(1.0f), g_flightState.position - center);
+    glm::mat4 trans = glm::translate(glm::mat4(1.0f), g_flightState.position);
     glm::mat4 rot = glm::mat4_cast(glm::normalize(g_flightState.orientation));
-    return trans * rot;
+    glm::mat4 toCom = glm::translate(glm::mat4(1.0f), -center);
+    return trans * rot * toCom;
 }
 
 bool isFlightFlying() {

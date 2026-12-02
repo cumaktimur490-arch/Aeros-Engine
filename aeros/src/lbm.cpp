@@ -37,21 +37,6 @@ static float s_autoStopPrevCd = 0.0f;
 static bool  s_autoStopHasPrev = false;
 static int   s_autoStopStableTicks = 0;
 static bool  s_gpuLbmActive = false;
-
-static CudaLbmConfig makeCudaLbmConfig(float tau0, float inUx, float inUy, float inUz,
-                                       int flowAxis, int flowSign) {
-    CudaLbmConfig cfg{};
-    cfg.nx = lbmNx; cfg.ny = lbmNy; cfg.nz = lbmNz;
-    cfg.tau = tau0;
-    cfg.smagorinskyC = lbmParams.useTurbulence ? lbmParams.smagorinskyC : 0.0f;
-    cfg.inUx = inUx; cfg.inUy = inUy; cfg.inUz = inUz;
-    cfg.flowAxis = flowAxis; cfg.flowSign = flowSign;
-    cfg.useConvectiveOutlet = lbmParams.useConvectiveOutlet ? 1 : 0;
-    cfg.spongeLayers = lbmParams.useFlagshipBoundaries ? lbmParams.spongeLayers : 0;
-    cfg.spongeStrength = lbmParams.spongeStrength;
-    cfg.collisionMode = (lbmEffectiveCollisionMode() == LBMCollisionMode::TRT) ? 1 : 0;
-    return cfg;
-}
 int lbmCurrentStep = 0;
 float lbmAvgRho = 1.0f;
 float lbmAvgKineticEnergy = 0.0f;
@@ -119,6 +104,9 @@ struct LBMFieldState {
     long long negPops = 0, badPops = 0, rhoOut = 0, rhoNan = 0, uLim = 0, pNan = 0;
     bool cvValid = false;
     glm::vec3 cvForceN{0.0f};
+    bool memValid = false;
+    glm::vec3 memForceLB{0.0f};
+    glm::vec3 memMomentLB{0.0f};
 };
 
 static LBMFieldState s_workerState;
@@ -132,6 +120,21 @@ static std::atomic<bool> s_asyncRunning{false};
 static int s_asyncPendingSteps = 0;
 static bool s_cachedCVValid = false;
 static glm::vec3 s_cachedCVForceN{0.0f};
+static bool s_memValid = false;
+static glm::vec3 s_memForceLB{0.0f};
+static glm::vec3 s_memMomentLB{0.0f};
+
+// Двусторонняя связь 6-DoF <-> LBM: состояние подвижного тела
+static bool s_movingBodyActive = false;
+static glm::mat4 s_movingBodyToWorld{1.0f};
+static glm::mat4 s_movingWorldToBody{1.0f};
+static glm::vec3 s_movingComWorld{0.0f};
+static glm::vec3 s_movingComCell{0.0f};
+static glm::vec3 s_movingLinVelWorld{0.0f};
+static glm::vec3 s_movingAngVelWorld{0.0f};
+static glm::vec3 s_movingLinVelLB{0.0f};
+static glm::vec3 s_movingAngVelLB{0.0f};
+static std::vector<char> s_prevSolidTmp;
 
 static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st);
 static void computeLBMVorticityAndQImpl(LBMFieldState* st);
@@ -178,7 +181,12 @@ struct LBMTile {
     int x0, x1, y0, y1, z0, z1;
     TileKind kind;
 };
+struct TileMemAccum {
+    double fx = 0.0, fy = 0.0, fz = 0.0;
+    double mx = 0.0, my = 0.0, mz = 0.0;
+};
 static std::vector<LBMTile> s_tiles;
+static std::vector<TileMemAccum> s_tileMem;
 static int s_tileGrid[3] = {0, 0, 0};
 static int s_tileSpongeCfg = -1;
 static bool s_tileFlagshipCfg = false;
@@ -410,6 +418,7 @@ void lbmApplyFlagshipPreset() {
     lbmParams.spongeLayers = 8;
     lbmParams.spongeStrength = 0.65f;
     lbmParams.useCurvedBoundary = true;
+    lbmParams.useWallModel = true;
     lbmParams.rampSteps = 0;
     lbmParams.autoWarmup = false;
 }
@@ -776,6 +785,7 @@ static void rebuildLBMTiles() {
     s_tilePeriodicZCfg = lbmParams.periodicZ;
     s_tileAxisCfg = flowAxis;
     s_tileSignCfg = flowSign;
+    s_tileMem.assign(s_tiles.size(), TileMemAccum{});
 }
 
 static inline float sanitizeVelScale(float speed, float u0) {
@@ -815,6 +825,104 @@ static void computeFlowAxis(int& axis, int& sign, glm::vec3& dirNorm) {
     if (ax >= ay && ax >= azv) { axis = 0; sign = (dirNorm.x > 0) ? 1 : -1; }
     else if (ay >= azv) { axis = 1; sign = (dirNorm.y > 0) ? 1 : -1; }
     else { axis = 2; sign = (dirNorm.z > 0) ? 1 : -1; }
+}
+
+static CudaLbmConfig makeCudaLbmConfig(float tau0, float inUx, float inUy, float inUz,
+                                       int flowAxis, int flowSign,
+                                       float velScale, float rhoOut, bool includeSDF) {
+    CudaLbmConfig cfg{};
+    cfg.nx = lbmNx; cfg.ny = lbmNy; cfg.nz = lbmNz;
+    cfg.tau = tau0;
+    const LBMTurbulenceModel tm = lbmEffectiveTurbulenceModel();
+    cfg.turbulenceModel = (tm == LBMTurbulenceModel::WALE) ? 1 : 0;
+    cfg.smagorinskyC = (tm == LBMTurbulenceModel::Smagorinsky)
+        ? glm::clamp(std::isfinite(lbmParams.smagorinskyC) ? lbmParams.smagorinskyC : 0.12f, 0.0f, 0.3f) : 0.0f;
+    cfg.waleC = (tm == LBMTurbulenceModel::WALE)
+        ? glm::clamp(std::isfinite(lbmParams.waleC) ? lbmParams.waleC : 0.325f, 0.0f, 0.6f) : 0.0f;
+    cfg.inUx = inUx; cfg.inUy = inUy; cfg.inUz = inUz;
+    cfg.flowAxis = flowAxis; cfg.flowSign = flowSign;
+    cfg.useConvectiveOutlet = lbmParams.useConvectiveOutlet ? 1 : 0;
+    const int axisLen = (flowAxis == 0) ? lbmNx : ((flowAxis == 1) ? lbmNy : lbmNz);
+    cfg.spongeLayers = !lbmParams.periodicX
+        ? (lbmParams.useFlagshipBoundaries
+            ? std::max(0, std::min(lbmParams.spongeLayers, axisLen / 3))
+            : (lbmParams.useConvectiveOutlet ? std::max(0, std::min(4, axisLen / 4)) : 0))
+        : 0;
+    cfg.spongeStrength = lbmParams.useFlagshipBoundaries
+        ? std::max(0.0f, std::min(lbmParams.spongeStrength, 2.0f)) : 0.45f;
+    cfg.collisionMode = (int)lbmEffectiveCollisionMode();
+    cfg.periodicX = lbmParams.periodicX ? 1 : 0;
+    cfg.periodicZ = lbmParams.periodicZ ? 1 : 0;
+    const bool hasSdf = ((int)s_lbmSDF.size() == lbmNx * lbmNy * lbmNz);
+    cfg.useCurvedBoundary = (lbmParams.useCurvedBoundary && hasSdf) ? 1 : 0;
+    cfg.useWallModel = (tm != LBMTurbulenceModel::None && lbmParams.useWallModel && lbmReynolds > 1.0e4f && hasSdf) ? 1 : 0;
+    const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+    const float nuPhys = airSutherlandViscosity(airTemperature) / rhoPhys;
+    const float dxPhys = std::max(1e-6f, (lbmCellSizeX + lbmCellSizeY + lbmCellSizeZ) / 3.0f);
+    cfg.nuOverDy = nuPhys / dxPhys;
+    cfg.velScale = std::max(1e-6f, velScale);
+    cfg.rhoOut = glm::clamp(std::isfinite(rhoOut) ? rhoOut : 1.0f, 0.94f, 1.06f);
+    cfg.sdfHost = (includeSDF && hasSdf) ? s_lbmSDF.data() : nullptr;
+    cfg.useFp16 = lbmParams.useGpuFp16 ? 1 : 0;
+    cfg.asyncFieldDownload = lbmParams.useGpuAsyncCopy ? 1 : 0;
+    const glm::vec3 comWorldEff = s_movingBodyActive ? s_movingComWorld : center;
+    cfg.comCell[0] = std::isfinite(comWorldEff.x)
+        ? ((comWorldEff.x - lbmMinX) / std::max(1e-6f, lbmCellSizeX))
+        : (0.5f * (float)lbmNx);
+    cfg.comCell[1] = std::isfinite(comWorldEff.y)
+        ? ((comWorldEff.y - lbmMinY) / std::max(1e-6f, lbmCellSizeY))
+        : (0.5f * (float)lbmNy);
+    cfg.comCell[2] = std::isfinite(comWorldEff.z)
+        ? ((comWorldEff.z - lbmMinZ) / std::max(1e-6f, lbmCellSizeZ))
+        : (0.5f * (float)lbmNz);
+    cfg.movingBodyActive = s_movingBodyActive ? 1 : 0;
+    for (int cIdx = 0; cIdx < 4; ++cIdx) {
+        for (int rIdx = 0; rIdx < 4; ++rIdx) {
+            cfg.movingWorldToBody[cIdx * 4 + rIdx] = s_movingWorldToBody[cIdx][rIdx];
+        }
+    }
+    cfg.movingLinVelLB[0] = s_movingLinVelLB.x;
+    cfg.movingLinVelLB[1] = s_movingLinVelLB.y;
+    cfg.movingLinVelLB[2] = s_movingLinVelLB.z;
+    cfg.movingAngVelLB[0] = s_movingAngVelLB.x;
+    cfg.movingAngVelLB[1] = s_movingAngVelLB.y;
+    cfg.movingAngVelLB[2] = s_movingAngVelLB.z;
+    cfg.domainMin[0] = lbmMinX;
+    cfg.domainMin[1] = lbmMinY;
+    cfg.domainMin[2] = lbmMinZ;
+    cfg.domainCellSize[0] = lbmCellSizeX;
+    cfg.domainCellSize[1] = lbmCellSizeY;
+    cfg.domainCellSize[2] = lbmCellSizeZ;
+    return cfg;
+}
+
+bool lbmIsGpuActive() {
+    return lbmInitialized && s_gpuLbmActive;
+}
+
+bool lbmGetCudaVelocityGrid(CudaLbmVelocityGrid& outGrid) {
+    if (!lbmInitialized || lbmNx < 2 || lbmNy < 2 || lbmNz < 2) return false;
+    const float cs = std::max(1e-6f, (lbmCellSizeX + lbmCellSizeY + lbmCellSizeZ) / 3.0f);
+    int ax = 0, sgn = 1;
+    glm::vec3 fdir;
+    computeFlowAxis(ax, sgn, fdir);
+    float inUx = 0.0f, inUy = 0.0f, inUz = 0.0f;
+    computeInletVelocityLB(inUx, inUy, inUz);
+    float U0mag = std::sqrt(inUx * inUx + inUy * inUy + inUz * inUz);
+    if (!std::isfinite(U0mag) || U0mag < 1e-6f) U0mag = 0.08f;
+    const float uMag = std::isfinite(flowSpeed) ? std::max(0.0f, flowSpeed) : 0.0f;
+    outGrid.nx = lbmNx;
+    outGrid.ny = lbmNy;
+    outGrid.nz = lbmNz;
+    outGrid.minX = lbmMinX;
+    outGrid.minY = lbmMinY;
+    outGrid.minZ = lbmMinZ;
+    outGrid.cellSize = cs;
+    outGrid.velScale = sanitizeVelScale(flowSpeed, U0mag);
+    outGrid.freeUx = fdir.x * uMag;
+    outGrid.freeUy = fdir.y * uMag;
+    outGrid.freeUz = fdir.z * uMag;
+    return true;
 }
 
 // =====================================================
@@ -1010,6 +1118,15 @@ void initLBM() {
     lbmStopAsyncWorker();
     s_cachedCVValid = false;
     s_cachedCVForceN = glm::vec3(0.0f);
+    s_memValid = false;
+    s_memForceLB = glm::vec3(0.0f);
+    s_memMomentLB = glm::vec3(0.0f);
+    s_movingBodyActive = false;
+    s_movingLinVelWorld = glm::vec3(0.0f);
+    s_movingAngVelWorld = glm::vec3(0.0f);
+    s_movingLinVelLB = glm::vec3(0.0f);
+    s_movingAngVelLB = glm::vec3(0.0f);
+    s_prevSolidTmp.clear();
     std::cout << "[LBM] Initializing " << AEROS_VERSION_STRING << "..." << std::endl;
     auto t0 = std::chrono::high_resolution_clock::now();
 
@@ -1061,6 +1178,11 @@ void initLBM() {
 
         float padsMin[3], padsMax[3];
         for (int i = 0; i < 3; ++i) {
+            if ((i == 0 && lbmParams.periodicX) || (i == 2 && lbmParams.periodicZ)) {
+                padsMin[i] = 0.0f;
+                padsMax[i] = 0.0f;
+                continue;
+            }
             const float d = std::isfinite(fdir[i]) ? fdir[i] : 0.0f;
             const float upstream = 2.0f * Lref * std::fabs(d) * padUser;
             const float downstream = 4.0f * Lref * std::fabs(d) * padUser;
@@ -1520,11 +1642,14 @@ void initLBM() {
     if (lbmParams.useGPU && !thermalParams.enabled && cudaLbmAvailable()) {
         std::vector<unsigned char> solidMask((size_t)total, 0);
         for (int i = 0; i < total; ++i)
-            solidMask[(size_t)i] = (lbmIsSolid[(size_t)i] || lbmIsGround[(size_t)i]) ? 1u : 0u;
+            solidMask[(size_t)i] = (unsigned char)((lbmIsSolid[(size_t)i] ? 1u : 0u) |
+                                                   (lbmIsGround[(size_t)i] ? 2u : 0u));
         int axG = 0, sgnG = 1;
         glm::vec3 fdG;
         computeFlowAxis(axG, sgnG, fdG);
-        CudaLbmConfig cfg = makeCudaLbmConfig(lbmParams.tau, initUx, initUy, initUz, axG, sgnG);
+        const float u0G = std::sqrt(initUx * initUx + initUy * initUy + initUz * initUz);
+        const float velScaleG = sanitizeVelScale(flowSpeed, (u0G > 1e-6f) ? u0G : 0.08f);
+        CudaLbmConfig cfg = makeCudaLbmConfig(lbmParams.tau, initUx, initUy, initUz, axG, sgnG, velScaleG, 1.0f, true);
         if (cudaLbmInit(solidMask.data(), f.data(), &cfg)) {
             s_gpuLbmActive = true;
             DBG_PHYS("LBM: CUDA D3Q19 GPU-бэкенд активен (%dx%dx%d)", lbmNx, lbmNy, lbmNz);
@@ -1944,12 +2069,18 @@ void shutdownLBM() {
     s_gpuLbmActive = false;
     s_cachedCVValid = false;
     s_cachedCVForceN = glm::vec3(0.0f);
+    s_memValid = false;
+    s_memForceLB = glm::vec3(0.0f);
+    s_memMomentLB = glm::vec3(0.0f);
+    s_movingBodyActive = false;
     if (lbmInitialized) DBG_PHYS("LBM: остановлен на шаге %d", lbmCurrentStep);
     thermalShutdown();
     auto releaseVec = [](auto& v) {
         using V = std::decay_t<decltype(v)>;
         V().swap(v);
     };
+    releaseVec(s_prevSolidTmp);
+    releaseVec(s_tileMem);
     releaseVec(f);
     releaseVec(fNext);
     releaseVec(lbmRho);
@@ -2062,51 +2193,76 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
 
     float velScale = sanitizeVelScale(flowSpeed, U0mag);
 
-    // CUDA D3Q19 ускорение при useGPU == true с автоматическим откатом на CPU при любой ошибке
-    if (st == nullptr && lbmParams.useGPU && !thermalParams.enabled && steps > 0) {
+    // CUDA D3Q19 ускорение при useGPU == true (включая GPU 6-DoF moving-body BFL + GPU MEM 48B + async DMA)
+    const bool canGpuMoving = !s_movingBodyActive || (!g_distanceField.empty() && g_voxNx > 0 && g_voxNy > 0 && g_voxNz > 0);
+    if (st == nullptr && lbmParams.useGPU && !thermalParams.enabled && canGpuMoving && steps > 0) {
         if (!s_gpuLbmActive && cudaLbmAvailable()) {
             std::vector<unsigned char> solidMask(totalSz, 0);
-            for (size_t i = 0; i < totalSz; ++i)
-                solidMask[i] = (lbmIsSolid[i] || lbmIsGround[i]) ? 1u : 0u;
-            CudaLbmConfig cfgInit = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign);
+            for (size_t i = 0; i < totalSz; ++i) {
+                solidMask[i] = (unsigned char)((lbmIsSolid[i] ? 1u : 0u) | (lbmIsGround[i] ? 2u : 0u));
+            }
+            CudaLbmConfig cfgInit = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign, velScale, 1.0f, true);
             s_gpuLbmActive = (cudaLbmInit(solidMask.data(), f.data(), &cfgInit) != 0);
         }
         if (s_gpuLbmActive) {
-            CudaLbmConfig cfg = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign);
+            const float massErr = 1.0f - (std::isfinite(lbmAvgRho) ? lbmAvgRho : 1.0f);
+            s_syncMassIntegral = glm::clamp(s_syncMassIntegral + massErr, -50.0f, 50.0f);
+            const float rhoOutPI = glm::clamp(1.0f + 0.15f * massErr + 0.001f * s_syncMassIntegral, 0.94f, 1.06f);
+            double memFM[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+            int memValidFlag = 0;
+            int fieldsUpdatedFlag = 0;
+            CudaLbmConfig cfg = makeCudaLbmConfig(tau0, inUx, inUy, inUz, flowAxis, flowSign, velScale, rhoOutPI, false);
+            if (steps > 8) cfg.asyncFieldDownload = 0; // batch/precompute: drain snapshot synchronously
+            cfg.computeMem = 1;
+            cfg.outMemForceMoment = memFM;
+            cfg.outMemValid = &memValidFlag;
+            cfg.outFieldsUpdated = &fieldsUpdatedFlag;
             if (cudaLbmStep(steps, &cfg, lbmRho.data(), lbmUx.data(), lbmUy.data(), lbmUz.data())) {
-                const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
-                const float pFactor = rhoPhys * cs2 * velScale * velScale;
-                double sumRho = 0.0, sumKE = 0.0;
-                float maxVelLB = 0.0f, pMin = 1e30f, pMax = -1e30f;
-                long long fluidCnt = 0;
-                for (int i = 0; i < total; ++i) {
-                    if (lbmIsSolid[i] || lbmIsGround[i]) {
-                        lbmUxWorld[i] = lbmUyWorld[i] = lbmUzWorld[i] = 0.0f;
-                        lbmPressure[i] = 0.0f;
-                        continue;
+                if (memValidFlag) {
+                    const glm::vec3 mf((float)memFM[0], (float)memFM[1], (float)memFM[2]);
+                    const glm::vec3 mm((float)memFM[3], (float)memFM[4], (float)memFM[5]);
+                    if (std::isfinite(mf.x) && std::isfinite(mf.y) && std::isfinite(mf.z) &&
+                        std::isfinite(mm.x) && std::isfinite(mm.y) && std::isfinite(mm.z)) {
+                        s_memForceLB = mf;
+                        s_memMomentLB = mm;
+                        s_memValid = true;
                     }
-                    const float ux = lbmUx[i], uy = lbmUy[i], uz = lbmUz[i], r = lbmRho[i];
-                    lbmUxWorld[i] = ux * velScale;
-                    lbmUyWorld[i] = uy * velScale;
-                    lbmUzWorld[i] = uz * velScale;
-                    const float p = (r - 1.0f) * pFactor;
-                    lbmPressure[i] = p;
-                    if (p < pMin) pMin = p;
-                    if (p > pMax) pMax = p;
-                    const float u2 = ux * ux + uy * uy + uz * uz;
-                    const float um = std::sqrt(u2);
-                    if (um > maxVelLB) maxVelLB = um;
-                    sumRho += (double)r;
-                    sumKE += 0.5 * (double)u2;
-                    fluidCnt++;
+                }
+                if (fieldsUpdatedFlag) {
+                    const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+                    const float pFactor = rhoPhys * cs2 * velScale * velScale;
+                    double sumRho = 0.0, sumKE = 0.0;
+                    float maxVelLB = 0.0f, pMin = 1e30f, pMax = -1e30f;
+                    long long fluidCnt = 0;
+                    for (int i = 0; i < total; ++i) {
+                        if (lbmIsSolid[i] || lbmIsGround[i]) {
+                            lbmUxWorld[i] = lbmUyWorld[i] = lbmUzWorld[i] = 0.0f;
+                            lbmPressure[i] = 0.0f;
+                            continue;
+                        }
+                        const float ux = lbmUx[i], uy = lbmUy[i], uz = lbmUz[i], r = lbmRho[i];
+                        lbmUxWorld[i] = ux * velScale;
+                        lbmUyWorld[i] = uy * velScale;
+                        lbmUzWorld[i] = uz * velScale;
+                        const float p = (r - 1.0f) * pFactor;
+                        lbmPressure[i] = p;
+                        if (p < pMin) pMin = p;
+                        if (p > pMax) pMax = p;
+                        const float u2 = ux * ux + uy * uy + uz * uz;
+                        const float um = std::sqrt(u2);
+                        if (um > maxVelLB) maxVelLB = um;
+                        sumRho += (double)r;
+                        sumKE += 0.5 * (double)u2;
+                        fluidCnt++;
+                    }
+                    lbmAvgRho = (fluidCnt > 0) ? (float)(sumRho / (double)fluidCnt) : 1.0f;
+                    lbmAvgKineticEnergy = (fluidCnt > 0) ? (float)(sumKE / (double)fluidCnt) : 0.0f;
+                    lbmMaxVelocityLB = maxVelLB;
+                    lbmMaxVelocityWorld = maxVelLB * velScale;
+                    if (fluidCnt > 0) { lbmPressureMin = pMin; lbmPressureMax = pMax; }
+                    s_cachedCVValid = false;
                 }
                 lbmCurrentStep += steps;
-                lbmAvgRho = (fluidCnt > 0) ? (float)(sumRho / (double)fluidCnt) : 1.0f;
-                lbmAvgKineticEnergy = (fluidCnt > 0) ? (float)(sumKE / (double)fluidCnt) : 0.0f;
-                lbmMaxVelocityLB = maxVelLB;
-                lbmMaxVelocityWorld = maxVelLB * velScale;
-                if (fluidCnt > 0) { lbmPressureMin = pMin; lbmPressureMax = pMax; }
-                s_cachedCVValid = false;
                 auto tGpuEnd = std::chrono::high_resolution_clock::now();
                 lbmTimeMs = std::chrono::duration<float, std::milli>(tGpuEnd - t0).count();
                 return;
@@ -2152,6 +2308,28 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                           : 0.45f;
     const float CsCfg = glm::clamp(std::isfinite(lbmParams.smagorinskyC) ? lbmParams.smagorinskyC : 0.12f, 0.0f, 0.3f);
     const float CwCfg = glm::clamp(std::isfinite(lbmParams.waleC) ? lbmParams.waleC : 0.325f, 0.0f, 0.6f);
+
+    const float rhoPhysWM = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+    const float muPhysWM = airSutherlandViscosity(airTemperature);
+    const float nuPhysWM = muPhysWM / rhoPhysWM;
+    const float dxPhysWM = std::max(1e-6f, (lbmCellSizeX + lbmCellSizeY + lbmCellSizeZ) / 3.0f);
+    const bool useWallModel = (turbMode != LBMTurbulenceModel::None) && lbmParams.useWallModel && (lbmReynolds > 1.0e4f);
+    const float invVelScale2 = 1.0f / std::max(1e-6f, velScale2);
+
+    const glm::vec3 comWorldEff = s_movingBodyActive ? s_movingComWorld : center;
+    const double comCellX = std::isfinite(comWorldEff.x)
+                          ? ((double)(comWorldEff.x - lbmMinX) / (double)std::max(1e-6f, lbmCellSizeX))
+                          : (0.5 * (double)Nx);
+    const double comCellY = std::isfinite(comWorldEff.y)
+                          ? ((double)(comWorldEff.y - lbmMinY) / (double)std::max(1e-6f, lbmCellSizeY))
+                          : (0.5 * (double)Ny);
+    const double comCellZ = std::isfinite(comWorldEff.z)
+                          ? ((double)(comWorldEff.z - lbmMinZ) / (double)std::max(1e-6f, lbmCellSizeZ))
+                          : (0.5 * (double)Nz);
+    const bool movingBody = s_movingBodyActive;
+    const glm::vec3 mLinLB = s_movingLinVelLB;
+    const glm::vec3 mAngLB = s_movingAngVelLB;
+    if ((int)s_tileMem.size() != numTiles) s_tileMem.assign((size_t)numTiles, TileMemAccum{});
 
     // Таблицы зеркального отражения по одной оси (для свободного скольжения на боковых стенках)
     static const int reflX[19] = { 0, 2,1, 3,4, 5,6, 10,9,8,7, 14,13,12,11, 15,16,17,18 };
@@ -2303,7 +2481,33 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                                     solidPtr[yp] || solidPtr[zm] || solidPtr[zp] ||
                                     groundPtr[xm] || groundPtr[xp] || groundPtr[ym] ||
                                     groundPtr[yp] || groundPtr[zm] || groundPtr[zp]) {
-                                    strainPtr[cell] = 0.0f; nuTPtr[cell] = 0.0f; continue;
+                                    if (useWallModel) {
+                                        const float u1LB = std::sqrt(uxPtr[cell]*uxPtr[cell] + uyPtr[cell]*uyPtr[cell] + uzPtr[cell]*uzPtr[cell]);
+                                        const float u1Phys = u1LB * velScale;
+                                        const float nuOverDy = nuPhysWM / dxPhysWM;
+                                        // Werner-Wengle (1993): A = 8.3, B = 1/7
+                                        constexpr float kWWUcFactor = 139.607f; // 8.3^(7/3)
+                                        const float uc = 0.5f * nuOverDy * kWWUcFactor;
+                                        float nutWW = 0.0f;
+                                        const float y1LB = 0.5f;
+                                        strainPtr[cell] = u1LB / y1LB;
+                                        if (u1Phys > uc && u1LB > 1e-6f) {
+                                            constexpr float kWWC1 = 7.23568f;   // (3/7)*8.3^(4/3)
+                                            constexpr float kWWC2 = 0.137694f;  // (8/7)/8.3
+                                            const float t1 = kWWC1 * std::pow(nuOverDy, 8.0f / 7.0f);
+                                            const float t2 = kWWC2 * std::pow(nuOverDy, 1.0f / 7.0f) * u1Phys;
+                                            const float tauWallOverRho = std::pow(t1 + t2, 1.75f);
+                                            const float nuEffLB = (tauWallOverRho * invVelScale2) * (y1LB / u1LB);
+                                            nutWW = std::max(0.0f, nuEffLB - nu0);
+                                            if (!std::isfinite(nutWW)) nutWW = 0.0f;
+                                            if (nutWW > 0.35f) nutWW = 0.35f;
+                                        }
+                                        nuTPtr[cell] = nutWW;
+                                        if (nutWW > tMaxNuT) tMaxNuT = nutWW;
+                                    } else {
+                                        strainPtr[cell] = 0.0f; nuTPtr[cell] = 0.0f;
+                                    }
+                                    continue;
                                 }
                                 const float dux_dx = (uxPtr[xp] - uxPtr[xm]) * 0.5f;
                                 const float duy_dy = (uyPtr[yp] - uyPtr[ym]) * 0.5f;
@@ -2686,7 +2890,8 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
         #endif
         for (int ti = 0; ti < numTiles; ++ti) {
             const LBMTile& tile = s_tiles[ti];
-            if (tile.kind == TILE_ALL_SOLID) continue;
+            TileMemAccum memAcc{};
+            if (tile.kind == TILE_ALL_SOLID) { s_tileMem[ti] = memAcc; continue; }
 
             if (tile.kind == TILE_FLUID_INTERIOR) {
                 const int len = tile.x1 - tile.x0;
@@ -2751,32 +2956,70 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                                 }
                                 const int src = (sz*Ny + sy)*Nx + sx;
                                 if (solidPtr[src]) {
-                                    if (useBFL && qi != 0) {
+                                    const float fOppDest = fPtr[(size_t)opp[qi] * totalSz + (size_t)dest];
+                                    if (qi == 0) {
+                                        *dstCell = fOppDest;
+                                        continue;
+                                    }
+                                    float qLink = 0.5f;
+                                    float fBounced = fOppDest;
+                                    if (useBFL) {
                                         float df = sdfPtr[dest];
                                         float ds = sdfPtr[src];
                                         float denom = df - ds;
-                                        float q = (df > 0.0f && df < 1e5f && ds <= 0.0f && denom > 1e-8f)
-                                                  ? glm::clamp(df / denom, 0.05f, 0.95f) : 0.5f;
-                                        const float fOppDest = fPtr[(size_t)opp[qi] * totalSz + (size_t)dest];
-                                        if (q < 0.5f) {
+                                        qLink = (df > 0.0f && df < 1e5f && ds <= 0.0f && denom > 1e-8f)
+                                              ? glm::clamp(df / denom, 0.05f, 0.95f) : 0.5f;
+                                        if (qLink < 0.5f) {
                                             int fx2 = x + c[qi][0], fy2 = y + c[qi][1], fz2 = z + c[qi][2];
                                             if (fx2 >= 0 && fx2 < Nx && fy2 >= 0 && fy2 < Ny && fz2 >= 0 && fz2 < Nz) {
                                                 int f2 = (fz2*Ny + fy2)*Nx + fx2;
                                                 if (!solidPtr[f2] && !groundPtr[f2]) {
-                                                    *dstCell = 2.0f*q*fOppDest
-                                                             + (1.0f - 2.0f*q)*fPtr[(size_t)opp[qi] * totalSz + (size_t)f2];
-                                                    continue;
+                                                    fBounced = 2.0f * qLink * fOppDest
+                                                             + (1.0f - 2.0f * qLink) * fPtr[(size_t)opp[qi] * totalSz + (size_t)f2];
+                                                } else {
+                                                    qLink = 0.5f;
                                                 }
+                                            } else {
+                                                qLink = 0.5f;
                                             }
-                                            *dstCell = fOppDest;
                                         } else {
-                                            float inv2q = 0.5f / q;
-                                            *dstCell = inv2q * fOppDest
+                                            float inv2q = 0.5f / qLink;
+                                            fBounced = inv2q * fOppDest
                                                      + (1.0f - inv2q) * fPtr[(size_t)qi * totalSz + (size_t)dest];
                                         }
-                                    } else {
-                                        *dstCell = fPtr[(size_t)opp[qi] * totalSz + (size_t)dest];
                                     }
+
+                                    const double rx = ((double)x + 0.5 - (double)qLink * (double)c[qi][0]) - comCellX;
+                                    const double ry = ((double)y + 0.5 - (double)qLink * (double)c[qi][1]) - comCellY;
+                                    const double rz = ((double)z + 0.5 - (double)qLink * (double)c[qi][2]) - comCellZ;
+
+                                    if (movingBody) {
+                                        double uwx = (double)mLinLB.x + ((double)mAngLB.y * rz - (double)mAngLB.z * ry);
+                                        double uwy = (double)mLinLB.y + ((double)mAngLB.z * rx - (double)mAngLB.x * rz);
+                                        double uwz = (double)mLinLB.z + ((double)mAngLB.x * ry - (double)mAngLB.y * rx);
+                                        const double uw2 = uwx*uwx + uwy*uwy + uwz*uwz;
+                                        if (uw2 > 0.0625) {
+                                            const double sc = 0.25 / std::sqrt(uw2);
+                                            uwx *= sc; uwy *= sc; uwz *= sc;
+                                        }
+                                        const double cuw = (double)c[qi][0]*uwx + (double)c[qi][1]*uwy + (double)c[qi][2]*uwz;
+                                        const double rhoW = (double)glm::clamp(rhoPtr[dest], 0.5f, 1.5f);
+                                        const double wallGain = (useBFL && qLink >= 0.5f) ? (3.0 / (double)qLink) : 6.0;
+                                        fBounced += (float)(wallGain * (double)w[qi] * rhoW * cuw);
+                                    }
+
+                                    *dstCell = fBounced;
+
+                                    const double dm = (double)fOppDest + (double)fBounced - 2.0 * (double)w[qi];
+                                    const double dfx = -dm * (double)c[qi][0];
+                                    const double dfy = -dm * (double)c[qi][1];
+                                    const double dfz = -dm * (double)c[qi][2];
+                                    memAcc.fx += dfx;
+                                    memAcc.fy += dfy;
+                                    memAcc.fz += dfz;
+                                    memAcc.mx += ry * dfz - rz * dfy;
+                                    memAcc.my += rz * dfx - rx * dfz;
+                                    memAcc.mz += rx * dfy - ry * dfx;
                                 } else if (groundPtr[src]) {
                                     *dstCell = fPtr[(size_t)opp[qi] * totalSz + (size_t)dest];
                                 } else {
@@ -2787,6 +3030,27 @@ static void stepLBMCPUImpl(int steps, bool updateWorldFields, LBMFieldState* st)
                     }
                 }
             }
+            s_tileMem[ti] = memAcc;
+        }
+
+        {
+            double fxSum = 0.0, fySum = 0.0, fzSum = 0.0;
+            double mxSum = 0.0, mySum = 0.0, mzSum = 0.0;
+            for (int ti = 0; ti < numTiles; ++ti) {
+                fxSum += s_tileMem[ti].fx;
+                fySum += s_tileMem[ti].fy;
+                fzSum += s_tileMem[ti].fz;
+                mxSum += s_tileMem[ti].mx;
+                mySum += s_tileMem[ti].my;
+                mzSum += s_tileMem[ti].mz;
+            }
+            glm::vec3& memFRef = st ? st->memForceLB  : s_memForceLB;
+            glm::vec3& memMRef = st ? st->memMomentLB : s_memMomentLB;
+            bool&      memVRef = st ? st->memValid    : s_memValid;
+            memFRef = glm::vec3((float)fxSum, (float)fySum, (float)fzSum);
+            memMRef = glm::vec3((float)mxSum, (float)mySum, (float)mzSum);
+            memVRef = std::isfinite(memFRef.x) && std::isfinite(memFRef.y) && std::isfinite(memFRef.z) &&
+                      std::isfinite(memMRef.x) && std::isfinite(memMRef.y) && std::isfinite(memMRef.z);
         }
 
         // 4) Вход и выход (SoA)
@@ -3266,6 +3530,9 @@ static void applyFieldBuffersToGlobals(LBMFieldState& st) {
     lbmPressureNonFinite= st.pNan;
     s_cachedCVValid     = st.cvValid;
     s_cachedCVForceN    = st.cvForceN;
+    s_memValid          = st.memValid;
+    s_memForceLB        = st.memForceLB;
+    s_memMomentLB       = st.memMomentLB;
 }
 
 static void captureGlobalsToFieldBuffers(LBMFieldState& st) {
@@ -3311,6 +3578,9 @@ static void captureGlobalsToFieldBuffers(LBMFieldState& st) {
     st.pNan = lbmPressureNonFinite;
     st.cvValid = s_cachedCVValid;
     st.cvForceN = s_cachedCVForceN;
+    st.memValid = s_memValid;
+    st.memForceLB = s_memForceLB;
+    st.memMomentLB = s_memMomentLB;
     st.valid = true;
 }
 
@@ -3412,6 +3682,9 @@ static void lbmStartAsyncWorkerIfNeeded() {
             snap.pNan = s_workerState.pNan;
             snap.cvValid = s_workerState.cvValid;
             snap.cvForceN = s_workerState.cvForceN;
+            snap.memValid = s_workerState.memValid;
+            snap.memForceLB = s_workerState.memForceLB;
+            snap.memMomentLB = s_workerState.memMomentLB;
             snap.valid = true;
             {
                 std::lock_guard<std::mutex> lk(s_snapMtx);
@@ -4200,6 +4473,264 @@ bool lbmControlVolumeForceWorld(glm::vec3* outForceN) {
     }
     return computeControlVolumeForceWorldFrom(
         lbmRho, lbmUx, lbmUy, lbmUz, lbmCurrentStep, lbmAvgRho, outForceN);
+}
+
+glm::vec3 lbmMomentumExchangeForceLB() {
+    if (!lbmInitialized || !s_memValid) return glm::vec3(0.0f);
+    return s_memForceLB;
+}
+
+bool lbmMomentumExchangeForceWorld(glm::vec3* outForceN, glm::vec3* outMomentNm) {
+    if (!outForceN || !lbmInitialized || !s_memValid) return false;
+    *outForceN = glm::vec3(0.0f);
+    if (outMomentNm) *outMomentNm = glm::vec3(0.0f);
+    if (lbmCurrentStep < 1) return false;
+
+    float inUx, inUy, inUz;
+    computeInletVelocityLB(inUx, inUy, inUz);
+    float U0 = std::sqrt(inUx * inUx + inUy * inUy + inUz * inUz);
+    if (!std::isfinite(U0) || U0 < 1e-6f) U0 = 0.08f;
+    const float velScale = sanitizeVelScale(flowSpeed, U0);
+    const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
+    const float csAvg = std::max(1e-6f, std::cbrt(std::max(1e-12f, lbmCellSizeX * lbmCellSizeY * lbmCellSizeZ)));
+    const float fScale = rhoPhys * velScale * velScale * csAvg * csAvg;
+
+    const glm::vec3 resF = s_memForceLB * fScale;
+    if (!std::isfinite(resF.x) || !std::isfinite(resF.y) || !std::isfinite(resF.z)) return false;
+    *outForceN = resF;
+
+    if (outMomentNm) {
+        const float mScale = fScale * csAvg;
+        const glm::vec3 resM = s_memMomentLB * mScale;
+        if (!std::isfinite(resM.x) || !std::isfinite(resM.y) || !std::isfinite(resM.z)) return false;
+        *outMomentNm = resM;
+    }
+    return true;
+}
+
+bool lbmIsMovingBodyActive() {
+    return s_movingBodyActive;
+}
+
+void lbmClearMovingBody() {
+    if (s_movingBodyActive && s_gpuLbmActive) {
+        cudaLbmShutdown();
+        s_gpuLbmActive = false;
+    }
+    s_movingBodyActive = false;
+    s_movingBodyToWorld = glm::mat4(1.0f);
+    s_movingWorldToBody = glm::mat4(1.0f);
+    s_movingLinVelWorld = glm::vec3(0.0f);
+    s_movingAngVelWorld = glm::vec3(0.0f);
+    s_movingLinVelLB = glm::vec3(0.0f);
+    s_movingAngVelLB = glm::vec3(0.0f);
+}
+
+void lbmSetMovingBody(const glm::mat4& bodyToWorld, const glm::vec3& comWorld,
+                      const glm::vec3& linVelWorld, const glm::vec3& angVelWorld) {
+    if (!lbmInitialized) return;
+    const size_t totalSz = (size_t)lbmNx * (size_t)lbmNy * (size_t)lbmNz;
+    if (totalSz == 0 || lbmIsSolid.size() != totalSz || s_lbmSDF.size() != totalSz) return;
+
+    float inUx, inUy, inUz;
+    computeInletVelocityLB(inUx, inUy, inUz);
+    float U0 = std::sqrt(inUx * inUx + inUy * inUy + inUz * inUz);
+    if (!std::isfinite(U0) || U0 < 1e-6f) U0 = 0.08f;
+    const float velScale = sanitizeVelScale(flowSpeed, U0);
+    const float csAvg = std::max(1e-6f, (lbmCellSizeX + lbmCellSizeY + lbmCellSizeZ) / 3.0f);
+    const float dtLB = csAvg / velScale;
+
+    s_movingComWorld = comWorld;
+    s_movingComCell = glm::vec3(
+        (comWorld.x - lbmMinX) / std::max(1e-6f, lbmCellSizeX),
+        (comWorld.y - lbmMinY) / std::max(1e-6f, lbmCellSizeY),
+        (comWorld.z - lbmMinZ) / std::max(1e-6f, lbmCellSizeZ));
+    s_movingLinVelWorld = linVelWorld;
+    s_movingAngVelWorld = angVelWorld;
+    s_movingLinVelLB = linVelWorld / velScale;
+    s_movingAngVelLB = angVelWorld * dtLB;
+
+    float maxDiff = s_movingBodyActive ? 0.0f : 1e6f;
+    if (s_movingBodyActive) {
+        for (int cIdx = 0; cIdx < 4; ++cIdx) {
+            for (int rIdx = 0; rIdx < 4; ++rIdx) {
+                const float d = std::fabs(bodyToWorld[cIdx][rIdx] - s_movingBodyToWorld[cIdx][rIdx]);
+                const float normD = (cIdx == 3 && rIdx < 3) ? (d / csAvg) : d;
+                if (normD > maxDiff) maxDiff = normD;
+            }
+        }
+    }
+    s_movingBodyActive = true;
+    if (maxDiff < 0.02f) return;
+
+    if (s_asyncThread.joinable()) lbmStopAsyncWorker();
+
+    s_movingBodyToWorld = bodyToWorld;
+    s_movingWorldToBody = glm::inverse(bodyToWorld);
+
+    const bool hasSDF = !g_distanceField.empty() && g_voxNx > 0 && g_voxNy > 0 && g_voxNz > 0;
+    // When GPU LBM is active and SDF is on device, lbmMovingBodyKernel handles re-voxelization & refill in VRAM
+    if (s_gpuLbmActive && hasSDF) return;
+
+    s_prevSolidTmp = lbmIsSolid;
+    const bool hasVox = !g_voxelData.empty() && g_voxNx > 0 && g_voxNy > 0 && g_voxNz > 0;
+    const float bx = hasVox ? (g_voxMaxX - g_voxMinX) / (float)g_voxNx : 1.0f;
+    const float by = hasVox ? (g_voxMaxY - g_voxMinY) / (float)g_voxNy : 1.0f;
+    const float bz = hasVox ? (g_voxMaxZ - g_voxMinZ) / (float)g_voxNz : 1.0f;
+    const int* vox = hasVox ? g_voxelData.data() : nullptr;
+    const char* groundPtr = lbmIsGround.data();
+    char* solidPtr = lbmIsSolid.data();
+    float* sdfPtr = s_lbmSDF.data();
+    const glm::mat4 invM = s_movingWorldToBody;
+
+    #ifdef _OPENMP
+    #pragma omp parallel for
+    #endif
+    for (int z = 0; z < lbmNz; ++z) {
+        const float pz = lbmMinZ + (z + 0.5f) * lbmCellSizeZ;
+        for (int y = 0; y < lbmNy; ++y) {
+            const float py = lbmMinY + (y + 0.5f) * lbmCellSizeY;
+            const int row = (z * lbmNy + y) * lbmNx;
+            for (int x = 0; x < lbmNx; ++x) {
+                const int cell = row + x;
+                if (groundPtr[cell]) { solidPtr[cell] = 0; sdfPtr[cell] = 0.5f * csAvg; continue; }
+                const float px = lbmMinX + (x + 0.5f) * lbmCellSizeX;
+                const glm::vec3 pLoc = glm::vec3(invM * glm::vec4(px, py, pz, 1.0f));
+                float d = 1e6f;
+                bool isSol = false;
+                if (hasSDF) {
+                    if (pLoc.x >= g_voxMinX && pLoc.x <= g_voxMaxX &&
+                        pLoc.y >= g_voxMinY && pLoc.y <= g_voxMaxY &&
+                        pLoc.z >= g_voxMinZ && pLoc.z <= g_voxMaxZ) {
+                        const float fx = (pLoc.x - g_voxMinX) / std::max(1e-9f, bx) - 0.5f;
+                        const float fy = (pLoc.y - g_voxMinY) / std::max(1e-9f, by) - 0.5f;
+                        const float fz = (pLoc.z - g_voxMinZ) / std::max(1e-9f, bz) - 0.5f;
+                        const int ix0 = (int)std::floor(fx), iy0 = (int)std::floor(fy), iz0 = (int)std::floor(fz);
+                        const int ix1 = ix0 + 1, iy1 = iy0 + 1, iz1 = iz0 + 1;
+                        if (ix0 >= 0 && iy0 >= 0 && iz0 >= 0 && ix1 < g_voxNx && iy1 < g_voxNy && iz1 < g_voxNz) {
+                            const float tx = fx - ix0, ty = fy - iy0, tz = fz - iz0;
+                            const float* df = g_distanceField.data();
+                            const size_t nxy = (size_t)g_voxNx * (size_t)g_voxNy;
+                            const size_t base = (size_t)iz0 * nxy + (size_t)iy0 * (size_t)g_voxNx + (size_t)ix0;
+                            const float c00 = df[base] * (1.0f - tx) + df[base + 1] * tx;
+                            const float c10 = df[base + g_voxNx] * (1.0f - tx) + df[base + g_voxNx + 1] * tx;
+                            const float c01 = df[base + nxy] * (1.0f - tx) + df[base + nxy + 1] * tx;
+                            const float c11 = df[base + nxy + g_voxNx] * (1.0f - tx) + df[base + nxy + g_voxNx + 1] * tx;
+                            d = (c00 * (1.0f - ty) + c10 * ty) * (1.0f - tz) + (c01 * (1.0f - ty) + c11 * ty) * tz;
+                        } else {
+                            const int gx = glm::clamp((int)std::floor((pLoc.x - g_voxMinX) / std::max(1e-9f, bx)), 0, g_voxNx - 1);
+                            const int gy = glm::clamp((int)std::floor((pLoc.y - g_voxMinY) / std::max(1e-9f, by)), 0, g_voxNy - 1);
+                            const int gz = glm::clamp((int)std::floor((pLoc.z - g_voxMinZ) / std::max(1e-9f, bz)), 0, g_voxNz - 1);
+                            d = g_distanceField[(size_t)(gz * g_voxNy + gy) * g_voxNx + gx];
+                        }
+                        if (!std::isfinite(d)) d = 1e6f;
+                        isSol = (d <= 0.0f);
+                    }
+                } else if (hasVox) {
+                    const int gx = (int)std::floor((pLoc.x - g_voxMinX) / std::max(1e-9f, bx));
+                    const int gy = (int)std::floor((pLoc.y - g_voxMinY) / std::max(1e-9f, by));
+                    const int gz = (int)std::floor((pLoc.z - g_voxMinZ) / std::max(1e-9f, bz));
+                    if (gx >= 0 && gx < g_voxNx && gy >= 0 && gy < g_voxNy && gz >= 0 && gz < g_voxNz) {
+                        isSol = (vox[(gz * g_voxNy + gy) * g_voxNx + gx] == 1);
+                        d = isSol ? (-0.5f * csAvg) : (0.5f * csAvg);
+                    }
+                }
+                solidPtr[cell] = isSol ? 1 : 0;
+                sdfPtr[cell] = d;
+            }
+        }
+    }
+
+    // Refill newly uncovered fluid cells and zero newly covered solid cells
+    const int total = (int)totalSz;
+    float* fPtr = f.data();
+    const char* prevPtr = s_prevSolidTmp.data();
+    const int off6[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    #ifdef _OPENMP
+    #pragma omp parallel for
+    #endif
+    for (int cell = 0; cell < total; ++cell) {
+        if (!prevPtr[cell] && solidPtr[cell]) {
+            lbmRho[cell] = 1.0f;
+            lbmUx[cell] = 0.0f; lbmUy[cell] = 0.0f; lbmUz[cell] = 0.0f;
+            for (int qi = 0; qi < Q; ++qi)
+                fPtr[(size_t)qi * totalSz + (size_t)cell] = w[qi];
+        } else if (prevPtr[cell] && !solidPtr[cell] && !groundPtr[cell]) {
+            const int x = cell % lbmNx;
+            const int y = (cell / lbmNx) % lbmNy;
+            const int z = cell / (lbmNx * lbmNy);
+            float sumR = 0.0f, sumUx = 0.0f, sumUy = 0.0f, sumUz = 0.0f;
+            int cnt = 0;
+            for (int k = 0; k < 6; ++k) {
+                const int nx = x + off6[k][0], ny = y + off6[k][1], nz = z + off6[k][2];
+                if (nx < 0 || nx >= lbmNx || ny < 0 || ny >= lbmNy || nz < 0 || nz >= lbmNz) continue;
+                const int nb = (nz * lbmNy + ny) * lbmNx + nx;
+                if (!prevPtr[nb] && !solidPtr[nb] && !groundPtr[nb]) {
+                    sumR += lbmRho[nb];
+                    sumUx += lbmUx[nb];
+                    sumUy += lbmUy[nb];
+                    sumUz += lbmUz[nb];
+                    cnt++;
+                }
+            }
+            float rho = 1.0f, ux = 0.0f, uy = 0.0f, uz = 0.0f;
+            if (cnt > 0) {
+                const float invC = 1.0f / (float)cnt;
+                rho = glm::clamp(sumR * invC, 0.7f, 1.3f);
+                ux = sumUx * invC; uy = sumUy * invC; uz = sumUz * invC;
+            } else {
+                const glm::vec3 r((float)x + 0.5f - s_movingComCell.x,
+                                  (float)y + 0.5f - s_movingComCell.y,
+                                  (float)z + 0.5f - s_movingComCell.z);
+                const glm::vec3 uw = s_movingLinVelLB + glm::cross(s_movingAngVelLB, r);
+                ux = uw.x; uy = uw.y; uz = uw.z;
+            }
+            float usqr = ux*ux + uy*uy + uz*uz;
+            if (usqr > 0.09f) {
+                const float sc = std::sqrt(0.09f / usqr);
+                ux *= sc; uy *= sc; uz *= sc;
+                usqr = ux*ux + uy*uy + uz*uz;
+            }
+            lbmRho[cell] = rho;
+            lbmUx[cell] = ux; lbmUy[cell] = uy; lbmUz[cell] = uz;
+            for (int qi = 0; qi < Q; ++qi)
+                fPtr[(size_t)qi * totalSz + (size_t)cell] = computeEquilibriumFast(qi, rho, ux, uy, uz, usqr);
+        }
+    }
+
+    // Recompute wall distance & fluid count & tile masks
+    std::fill(lbmWallDist.begin(), lbmWallDist.end(), (unsigned char)255);
+    for (int cell = 0; cell < total; ++cell)
+        if (solidPtr[cell] || groundPtr[cell]) lbmWallDist[cell] = 0;
+    for (int z = 0; z < lbmNz; ++z)
+        for (int y = 0; y < lbmNy; ++y) {
+            const int row = (z * lbmNy + y) * lbmNx;
+            for (int x = 0; x < lbmNx; ++x) {
+                unsigned char d = lbmWallDist[row + x];
+                if (d == 0) continue;
+                if (x > 0 && lbmWallDist[row + x - 1] + 1 < d) d = lbmWallDist[row + x - 1] + 1;
+                if (y > 0 && lbmWallDist[row - lbmNx + x] + 1 < d) d = lbmWallDist[row - lbmNx + x] + 1;
+                if (z > 0 && lbmWallDist[row - lbmNx * lbmNy + x] + 1 < d) d = lbmWallDist[row - lbmNx * lbmNy + x] + 1;
+                lbmWallDist[row + x] = d;
+            }
+        }
+    for (int z = lbmNz - 1; z >= 0; --z)
+        for (int y = lbmNy - 1; y >= 0; --y) {
+            const int row = (z * lbmNy + y) * lbmNx;
+            for (int x = lbmNx - 1; x >= 0; --x) {
+                unsigned char d = lbmWallDist[row + x];
+                if (d == 0) continue;
+                if (x < lbmNx - 1 && lbmWallDist[row + x + 1] + 1 < d) d = lbmWallDist[row + x + 1] + 1;
+                if (y < lbmNy - 1 && lbmWallDist[row + lbmNx + x] + 1 < d) d = lbmWallDist[row + lbmNx + x] + 1;
+                if (z < lbmNz - 1 && lbmWallDist[row + lbmNx * lbmNy + x] + 1 < d) d = lbmWallDist[row + lbmNx * lbmNy + x] + 1;
+                lbmWallDist[row + x] = d;
+            }
+        }
+    sFluidCells = 0;
+    for (int cell = 0; cell < total; ++cell)
+        if (!solidPtr[cell] && !groundPtr[cell]) ++sFluidCells;
+    if (sFluidCells < 1) sFluidCells = 1;
+    rebuildLBMTiles();
 }
 
 bool lbmValidateInitialization() {

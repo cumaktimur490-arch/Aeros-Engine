@@ -2587,48 +2587,50 @@ inline void caeSyncLegacyLayout(const UiLayoutState& st) {
     if (st.fontScale > 0.5f) uiScale = st.fontScale;
 }
 
-// Строка состояния оболочки: кроме аэродинамики показывает состояние исследования.
+// Строка состояния оболочки (однострочная, для рабочих пространств Study / Results).
 inline void caeDrawStatusBarCae(int workspace) {
     StudyProject& pr = studyProject();
     const StudyUnits u = pr.unitsSI();
-    ImGui::Separator();
+    const aeroui::ThemePalette& pal = aeroui::themePalette(uiTheme);
     char b[384];
-    std::snprintf(b, sizeof(b), "%s: %s | %s: %s | %s: %s | %s: %s | %s: %s",
-                  _TR("workspace", "пространство"), uiWorkspaceName(workspace),
-                  _TR("study", "исследование"), pr.name.c_str(),
-                  _TR("analysis", "анализ"), studyAnalysisName(pr.analysis),
-                  _TR("units", "единицы"), unitSystemName(pr.units),
-                  _TR("solve status", "статус расчёта"), studyStatusName(pr.results.status));
+    std::snprintf(b, sizeof(b), "%s  |  %s  |  %s  |  %s",
+                  uiWorkspaceName(workspace),
+                  pr.name.c_str(),
+                  studyAnalysisName(pr.analysis),
+                  unitSystemName(pr.units));
     ImGui::TextUnformatted(b);
+    ImGui::SameLine(0.0f, 10.0f);
+    const ImVec4 stCol = (pr.results.status == StudySolveStatus::Converged) ? pal.okCol
+                       : (pr.results.status == StudySolveStatus::NotConverged) ? pal.warnCol
+                       : (pr.results.status == StudySolveStatus::Error) ? pal.errCol
+                       : pal.textMuted;
+    ImGui::TextColored(stCol, "%s", studyStatusName(pr.results.status));
     if (pr.results.valid) {
         if (pr.analysis == StudyAnalysis::LinearStatic)
-            std::snprintf(b, sizeof(b), "|u|max %.4g %s | σ_vm max %.4g %s | %s %d | невязка %.2e | %.0f мс | элементов %d",
+            std::snprintf(b, sizeof(b), "|  |u|max %.4g %s  |  σ_vm %.4g %s  |  %.0f ms",
                           unitToDisplay(pr.results.maxDisplacement, u.length), unitNameLength(pr.units),
                           unitToDisplay(pr.results.maxVonMises, u.stress), unitNameStress(pr.units),
-                          _TR("iters", "итер"), pr.results.iterations, pr.results.finalResidual,
-                          pr.results.solveTimeMs, pr.results.elements);
+                          pr.results.solveTimeMs);
         else if (pr.analysis == StudyAnalysis::Modal)
-            std::snprintf(b, sizeof(b), "%s %zu | f1 = %.4g Гц | %s %d | %.0f мс | элементов %d",
+            std::snprintf(b, sizeof(b), "|  %s %zu  |  f1 = %.4g Hz  |  %.0f ms",
                           _TR("modes", "мод"), pr.results.modalFrequenciesHz.size(),
                           pr.results.modalFrequenciesHz.empty() ? 0.0 : pr.results.modalFrequenciesHz[0],
-                          _TR("iters", "итер"), pr.results.iterations,
-                          pr.results.solveTimeMs, pr.results.elements);
+                          pr.results.solveTimeMs);
         else
-            std::snprintf(b, sizeof(b), "T %.4g..%.4g %s | q max %.4g %s | %s %d | невязка %.2e | %.0f мс | элементов %d",
+            std::snprintf(b, sizeof(b), "|  T %.4g..%.4g %s  |  q max %.4g %s  |  %.0f ms",
                           unitToDisplay(pr.results.minTemperature, u.temp),
                           unitToDisplay(pr.results.maxTemperature, u.temp), unitNameTemp(pr.units),
                           unitToDisplay(pr.results.maxHeatFlux, u.heatFlux), unitNameHeatFlux(pr.units),
-                          _TR("iters", "итер"), pr.results.iterations, pr.results.finalResidual,
-                          pr.results.solveTimeMs, pr.results.elements);
-        ImGui::SameLine();
+                          pr.results.solveTimeMs);
+        ImGui::SameLine(0.0f, 10.0f);
         ImGui::TextUnformatted(b);
     }
     const FemMesh& m = caeMesh();
     if (m.built) {
-        std::snprintf(b, sizeof(b), "| %s %dx%dx%d (%d эл., %d узл.)",
-                      _TR("FEM mesh", "сетка МКЭ"), m.ex, m.ey, m.ez, m.elemCount, m.nodeCount);
-        ImGui::SameLine();
-        ImGui::TextUnformatted(b);
+        std::snprintf(b, sizeof(b), "|  %s %dx%dx%d (%d)",
+                      _TR("Mesh", "Сетка"), m.ex, m.ey, m.ez, m.elemCount);
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(pal.textMuted, "%s", b);
     }
 }
 

@@ -28,6 +28,8 @@
 #include "voxel_grid.h"
 #include "flow_field.h"
 #include "debug_log.h"
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -52,6 +54,7 @@ extern "C" int  cudaLbmAvailable() { return 0; }
 extern "C" int  cudaLbmInit(const unsigned char*, const float*, const CudaLbmConfig*) { return 0; }
 extern "C" int  cudaLbmStep(int, const CudaLbmConfig*, float*, float*, float*, float*) { return 0; }
 extern "C" void cudaLbmShutdown() {}
+extern "C" int  cudaUpdateParticlesLBM(float*, int, float, int, const CudaLbmVelocityGrid*, int, int) { return 0; }
 void updateVertexColors() {}
 void computeLiftDrag() {}
 void drawModel() {}
@@ -447,6 +450,135 @@ int main() {
               std::fabs(g_flightState.velocity.y) < 0.02f && g_flightState.velocity.x < 1.5f && g_flightState.velocity.x > 0.0f,
               "6-DoF земля: пружинно-демпферная опора и трение Кулона работают физично");
         aeroFlightMode = false;
+    }
+
+    // ---------------- NACA 0012 (MRT + WALE + BFL + Werner-Wengle + MEM) ----------------
+    // ---------------- и двусторонняя связь 6-DoF <-> LBM ----------------
+    {
+        std::printf("\nПРОФИЛЬ NACA 0012 + MEM + WALL MODEL + 6-DoF ПОДВИЖНОЕ ТЕЛО:\n");
+        auto nacaHalfThick = [](float xc) {
+            return 5.0f * 0.12f * (0.2969f * std::sqrt(xc) - 0.1260f * xc
+                   - 0.3516f * xc * xc + 0.2843f * xc * xc * xc - 0.1015f * xc * xc * xc * xc);
+        };
+        auto buildNaca = [&](float alphaDeg) {
+            const int nx = 36, ny = 18, nz = 8;
+            const float chord = 1.0f;
+            g_voxNx = nx; g_voxNy = ny; g_voxNz = nz;
+            g_voxMinX = -0.6f * chord; g_voxMaxX = 0.6f * chord;
+            g_voxMinY = -0.3f * chord; g_voxMaxY = 0.3f * chord;
+            g_voxMinZ = -0.1f * chord; g_voxMaxZ = 0.1f * chord;
+            const float csx = (g_voxMaxX - g_voxMinX) / (float)nx;
+            const float csy = (g_voxMaxY - g_voxMinY) / (float)ny;
+            g_voxelData.assign((size_t)nx * ny * nz, 0);
+            g_distanceField.assign((size_t)nx * ny * nz, 0.0f);
+            const float rad = alphaDeg * 3.14159265f / 180.0f;
+            const float ca = std::cos(rad), sa = std::sin(rad);
+            for (int z = 0; z < nz; ++z) for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
+                const float px = g_voxMinX + (x + 0.5f) * csx;
+                const float py = g_voxMinY + (y + 0.5f) * csy;
+                const float xb = px * ca - py * sa + 0.5f * chord;
+                const float yb = px * sa + py * ca;
+                const float xc = xb / chord;
+                float d = 1.0f * chord;
+                if (xc >= 0.0f && xc <= 1.0f) d = std::fabs(yb) - nacaHalfThick(xc) * chord;
+                else if (xc < 0.0f) d = std::sqrt(xb * xb + yb * yb);
+                else { const float dx = xb - chord; d = std::sqrt(dx * dx + yb * yb); }
+                const size_t i = (size_t)(z * ny + y) * nx + x;
+                g_voxelData[i] = (d <= 0.0f) ? 1 : 0;
+                g_distanceField[i] = d;
+            }
+            minBB = glm::vec3(-0.55f * chord, -0.25f * chord, -0.1f * chord);
+            maxBB = glm::vec3( 0.55f * chord,  0.25f * chord,  0.1f * chord);
+            center = glm::vec3(0.0f);
+            maxDim = chord;
+        };
+
+        auto runNaca = [&](float alphaDeg, float& outCl, float& outCd, float& outMz) {
+            flowSpeed = 50.0f; flowAzimuth = 0.0f; flowElevation = 0.0f;
+            altitude = 0.0f; aeroMachEffects = false;
+            lbmApplyFlagshipPreset();
+            lbmParams.U0 = 0.08f;
+            lbmParams.tau = 0.525f;
+            lbmParams.autoViscosity = false;
+            lbmParams.periodicZ = true;
+            lbmParams.domainPadding = 0.30f;
+            buildNaca(alphaDeg);
+            shutdownLBM(); initLBM();
+            const float chordCells = 1.0f / lbmCellSizeX;
+            const float qPlanLB = 0.5f * lbmParams.U0 * lbmParams.U0 * (chordCells * (float)lbmNz);
+            stepLBMCPUEx(500, false);
+            double cdSum = 0.0, clSum = 0.0;
+            for (int i = 0; i < 100; ++i) {
+                stepLBMCPUEx(1, false);
+                const glm::vec3 fM = lbmMomentumExchangeForceLB();
+                cdSum += fM.x / qPlanLB;
+                clSum += fM.y / qPlanLB;
+            }
+            glm::vec3 fW(0.0f), mW(0.0f);
+            lbmMomentumExchangeForceWorld(&fW, &mW);
+            outCl = (float)(clSum / 100.0);
+            outCd = (float)(cdSum / 100.0);
+            outMz = mW.z;
+            std::printf("  NACA0012 alpha=%.0f deg (%dx%dx%d): Cl=%.4f, Cd=%.4f, Cl/Cd=%.2f, Mz=%.2f Nm, avgRho=%.5f\n",
+                        alphaDeg, lbmNx, lbmNy, lbmNz, outCl, outCd,
+                        outCl / std::max(1e-6f, outCd), outMz, lbmAvgRho);
+            shutdownLBM();
+        };
+
+        float cl0 = 0, cd0 = 0, mz0 = 0;
+        float cl10 = 0, cd10 = 0, mz10 = 0;
+        float cl15 = 0, cd15 = 0, mz15 = 0;
+        runNaca(0.0f, cl0, cd0, mz0);
+        runNaca(10.0f, cl10, cd10, mz10);
+        runNaca(15.0f, cl15, cd15, mz15);
+        check(std::fabs(cl0) < 0.03f && cd0 > 0.05f && cd0 < 0.6f,
+              "NACA 0012 alpha=0: симметрия (|Cl| < 0.03) и положительное Cd");
+        check(cl10 > 0.65f && cl10 < 1.50f && (cl10 / std::max(1e-6f, cd10)) > 2.0f && mz10 < 0.0f,
+              "NACA 0012 alpha=10: подъёмная сила Cl > 0.65, Cl/Cd > 2.0 и кабрирующий/пикирующий момент Mz != 0");
+        check(cl15 > cl10 && cl15 > 1.10f && cd15 > cd10,
+              "NACA 0012 alpha=15: рост Cl и Cd относительно alpha=10 (Cl > 1.10)");
+
+        // Двусторонняя связь 6-DoF <-> LBM: поворот профиля на +10 deg на лету через lbmSetMovingBody
+        flowSpeed = 50.0f; flowAzimuth = 0.0f; flowElevation = 0.0f;
+        lbmApplyFlagshipPreset();
+        lbmParams.U0 = 0.08f; lbmParams.tau = 0.525f; lbmParams.autoViscosity = false;
+        lbmParams.periodicZ = true; lbmParams.domainPadding = 0.30f;
+        buildNaca(0.0f);
+        shutdownLBM(); initLBM();
+        stepLBMCPUEx(200, false);
+        const glm::mat4 rot10 = glm::rotate(glm::mat4(1.0f), glm::radians(-10.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        lbmSetMovingBody(rot10, center, glm::vec3(0.0f), glm::vec3(0.0f));
+        stepLBMCPUEx(400, false);
+        glm::vec3 fDyn(0.0f), mDyn(0.0f);
+        const bool memOk = lbmMomentumExchangeForceWorld(&fDyn, &mDyn);
+        const float chordCells = 1.0f / lbmCellSizeX;
+        const float qPlanLB = 0.5f * lbmParams.U0 * lbmParams.U0 * (chordCells * (float)lbmNz);
+        const glm::vec3 fDynLB = lbmMomentumExchangeForceLB();
+        const float clDyn = fDynLB.y / qPlanLB;
+        std::printf("  6-DoF FSI (поворот тела на 10 deg внутри LBM): Cl=%.4f, Fy=%.1f Н, Mz=%.2f Nm, avgRho=%.5f, badPops=%lld\n",
+                    clDyn, fDyn.y, mDyn.z, lbmAvgRho, lbmBadPops);
+        check(memOk && clDyn > 0.60f && std::fabs(lbmAvgRho - 1.0f) < 0.01f && lbmBadPops == 0,
+              "6-DoF FSI: поворот модели через lbmSetMovingBody меняет обтекание и создаёт подъёмную силу");
+
+        // Дымовые частицы (CUDA -> CPU RK4 фолбэк в одном кадре без утечек и NaN)
+        updateFlowParams();
+        aeroVolumetricEnabled = true;
+        initSmokeTunnel();
+        for (int s = 0; s < 10; ++s) updateSmokeTunnel(0.01f);
+        bool smokeFinite = !g_smokeParticles.empty();
+        for (const auto& sp : g_smokeParticles) {
+            if (!std::isfinite(sp.pos.x) || !std::isfinite(sp.vel.x) || sp.density <= 0.0f) {
+                smokeFinite = false; break;
+            }
+        }
+        std::printf("  Smoke Tunnel (CPU RK4 fallback): particles=%zu\n", g_smokeParticles.size());
+        check(smokeFinite && g_smokeParticles.size() >= 10,
+              "Smoke Tunnel: засев и RK4-адвекция частиц по LBM-полю работают корректно");
+        shutdownSmokeTunnel();
+        aeroVolumetricEnabled = false;
+
+        lbmClearMovingBody();
+        shutdownLBM();
     }
 
     std::printf("\n=== ВАЛИДАЦИЯ: проверок %d, ошибок %d ===\n", g_checks, g_failed);

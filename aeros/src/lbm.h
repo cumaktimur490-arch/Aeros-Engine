@@ -59,6 +59,8 @@ struct LBMParams {
     // Субвоксельная интерполяция криволинейных стенок (Bouzidi-Firdaouss-Lallemand)
     // по полю расстояний g_distanceField (2-й порядок точности геометрии).
     bool useCurvedBoundary = false;
+    // Пристеночная модель (Werner-Wengle) для высоких Re > 1e4 при включённой турбулентности
+    bool useWallModel = true;
 
     // v1.36.0 — ВНЕШНЯЯ ОБЪЁМНАЯ СИЛА и периодичность по X/Z.
     float bodyForceX = 0.0f;
@@ -78,6 +80,12 @@ struct LBMParams {
     bool  autoStopOnCd     = false;
     float autoStopCdTol    = 5e-4f;
     int   autoStopCdWindow = 25;
+
+    // Гибрид GPU+CPU (RTX 2060 Super / CUDA SM 7.5):
+    // FP16 хранение отклонений g_i = f_i - w_i (~2x экономия VRAM и пропускной способности)
+    // и неблокирующая асинхронная выгрузка 3D-полей через второй cudaStream_t DMA.
+    bool  useGpuFp16       = true;
+    bool  useGpuAsyncCopy  = true;
 };
 
 extern LBMParams lbmParams;
@@ -222,6 +230,22 @@ void lbmStopAsyncWorker();
 bool lbmIsAsyncWorkerRunning();
 // Сила на тело в Ньютонах по закону сохранения импульса в контрольном объёме (если применима)
 bool lbmControlVolumeForceWorld(glm::vec3* outForceN);
+
+// Точный метод обмена импульсом (Mei-Yu-Shyy / Ladd) по граничным связям «жидкость–твёрдое»
+// с поддержкой BFL и подвижного тела: работает при нестационарном срыве вихрей,
+// при наличии земли и при любом перекрытии домена.
+glm::vec3 lbmMomentumExchangeForceLB();
+bool lbmMomentumExchangeForceWorld(glm::vec3* outForceN, glm::vec3* outMomentNm = nullptr);
+
+// Двусторонняя связь 6-DoF <-> LBM: обновление маски твёрдого тела и скорости стенок
+void lbmSetMovingBody(const glm::mat4& bodyToWorld, const glm::vec3& comWorld,
+                      const glm::vec3& linVelWorld, const glm::vec3& angVelWorld);
+void lbmClearMovingBody();
+bool lbmIsMovingBodyActive();
+
+// CUDA D3Q19 LBM статус и параметры резидентной сетки скоростей для частиц
+bool lbmIsGpuActive();
+bool lbmGetCudaVelocityGrid(struct CudaLbmVelocityGrid& outGrid);
 
 // v1.35.0 — сила на тело методом обмена импульсом (momentum exchange).
 // До этой версии сила считалась только интегрированием давления по поверхности

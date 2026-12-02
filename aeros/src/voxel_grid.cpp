@@ -35,6 +35,9 @@ float sampleSDFCPU(const glm::vec3& p) {
     float csx = flowParams.cellSizeX;
     float csy = flowParams.cellSizeY;
     float csz = flowParams.cellSizeZ;
+    if (!isValidFloatSafe(csx) || fabsf(csx) < 1e-8f) csx = (g_voxMaxX - g_voxMinX) / (float)g_voxNx;
+    if (!isValidFloatSafe(csy) || fabsf(csy) < 1e-8f) csy = (g_voxMaxY - g_voxMinY) / (float)g_voxNy;
+    if (!isValidFloatSafe(csz) || fabsf(csz) < 1e-8f) csz = (g_voxMaxZ - g_voxMinZ) / (float)g_voxNz;
     if (!isValidFloatSafe(csx) || fabsf(csx) < 1e-8f) return 1000.0f;
     if (!isValidFloatSafe(csy) || fabsf(csy) < 1e-8f) csy = csx;
     if (!isValidFloatSafe(csz) || fabsf(csz) < 1e-8f) csz = csx;

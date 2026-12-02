@@ -439,8 +439,9 @@ void drawTLFieldSlice(const std::vector<unsigned char>& field, float lo, float h
 } // namespace
 
 static void drawTimelapsePanel() {
-    if (!ImGui::CollapsingHeader(_TR("Computation mode: physics timelapse v1.26.0",
-                                     "Режим вычислений: таймлапс физики v1.26.0")))
+    if (!ImGui::CollapsingHeader(_TR("Physics Recorder & Timelapse",
+                                     "Самописец и таймлапс физики"),
+                                 ImGuiTreeNodeFlags_DefaultOpen))
         return;
 
     ImGui::Text("%s", _TR("F7 — record, F8 — play/pause. History lets you rewind the simulation.",
@@ -820,7 +821,7 @@ static const UiLeaf kUiLeaves[] = {
     { 0,  8, "Рендерер",                    "Renderer" },
     { 0,  7, "Профиль качества (Lite)",     "Quality profile (Lite)" },
     { 0,  2, "Производительность",          "Performance" },
-    { 1,  5, "Реалистичная аэродинамика",   "Realistic aero" },
+    { 1,  5, "Аэродинамика и визуализация", "Aerodynamics & vis" },
     { 1, 10, "Атмосфера (ISA)",             "Atmosphere (ISA)" },
     { 1,  9, "Поток и граничные условия",   "Flow & boundary conditions" },
     { 1,  3, "Апскейл (FSR)",               "Upscaling (FSR)" },
@@ -832,11 +833,11 @@ static const UiLeaf kUiLeaves[] = {
     { 3, 17, "Вычисления и экспорт",        "Compute & export" },
     { 3, 12, "Линии тока",                  "Streamlines" },
     { 3, 25, "Срез поля (|V|/p)",           "Field Slice (|V|/p)" },
-    { 3,  6, "Эффекты и визуализация",      "Effects & visualization" },
+    { 3,  6, "Эффекты потока и полёт",      "Flow effects & flight" },
     { 4, 19, "Самописец физики",            "Physics recorder" },
     { 4, 23, "Предсимуляция и поведение",   "Pre-Simulation & Behavior" },
-    { 4, 18, "Режим тестов",                "Test mode" },
-    { 5, 15, "Отображение",                 "Display" },
+    { 4, 18, "Диагностика и тесты",         "Diagnostics & tests" },
+    { 5, 15, "Модель и отображение",        "Model & display" },
     { 6, 20, "Журнал и отладочный отчёт",   "Journal & debug report" },
     { 7, 22, "Профили и сброс настроек",    "Profiles & settings reset" },
     { 7, 26, "Пользовательское меню (Lua)", "User Menu (Lua)" },
@@ -950,62 +951,69 @@ static void drawUiTree() {
     } // end Modules & Settings section
 }
 
-// Строка состояния — как в решателях: итерация, остаток, бэкенд, сетка, силы, память.
-static void drawUiStatusBar() {
-    ImGui::Separator();
-    float q = 0.5f * airDensity * flowSpeed * flowSpeed;
-    float cpLo = aeroCpAutoRange ? g_cpLo : aeroCpMin;
-    float cpHi = aeroCpAutoRange ? g_cpHi : aeroCpMax;
-    if (q > 1e-6f) { cpLo /= q; cpHi /= q; }
+// Строка состояния (однострочная, умещается в statusH без обрезки; детали — во всплывающей подсказке).
+static void drawUiStatusBar(int themeId) {
+    const aeroui::ThemePalette& pal = aeroui::themePalette(themeId);
+    const bool hasAnom = (lbmNegativePops > 0 || lbmBadPops > 0 || lbmRhoOutOfRange > 0 ||
+                          lbmRhoNonFinite > 0 || lbmULimited > 0 || lbmPressureNonFinite > 0 ||
+                          aeroCpNonFinite > 0);
+    const ImVec4 solverCol = hasAnom ? pal.warnCol
+                           : (lbmParams.enabled && lbmInitialized) ? pal.okCol
+                           : pal.textMuted;
+    ImGui::TextColored(solverCol, "%s",
+                       (lbmParams.enabled && lbmInitialized)
+                           ? _TR("LBM", "LBM")
+                           : _TR("Potential", "Потенц."));
+    ImGui::SameLine(0.0f, 10.0f);
 
-    ImGui::Text("%s %d | %s %.2e | %s | FPS %.1f (%.1f %s) | LBM %dx%dx%d | rho %.5f | vmax %.2f %s",
-                _TR("Iteration", "Итерация"), lbmCurrentStep,
-                _TR("residual", "остаток"), lbmResidualRho,
-                useCUDA ? "CUDA" : "CPU",
-                deltaTime > 1e-6f ? 1.0f / deltaTime : 0.0f, perfFrameMs, _TR("ms", "мс"),
-                lbmNx, lbmNy, lbmNz, lbmAvgRho, lbmMaxVelocityWorld, _TR("m/s", "м/с"));
-    ImGui::Text("Cp [%.2f; %.2f] | %s %.3f N | %s %.3f N | Re %.0f | TKE %.2e %s | %s %.1f MB | F12 — %s",
-                cpLo, cpHi,
-                _TR("lift", "подъёмная"), liftMagnitude,
-                _TR("drag", "сопротивление"), dragMagnitude,
-                aeroReNumber, lbmTKE, _TR("m2/s2", "м2/с2"),
-                _TR("memory", "память"),
-                (float)(g_vertices.size() * 4 + g_distanceField.size() * 4) / (1024.0f * 1024.0f),
-                _TR("hide panels", "скрыть панели"));
-    // v1.29.0 — с какой частотой на самом деле тактуется физика и не отстаёт ли
-    // модельное время от реального. Это главные числа режима «физика быстрее
-    // герцовки»: displayRatio показывает, во сколько раз тактов больше, чем кадров.
-    if (physClock.fixed) {
-        const float stepsPerTick = (physClock.ticks > 0)
-            ? (float)physClock.latticeSteps / (float)physClock.ticks : 0.0f;
-        ImGui::Text("%s %.0f %s (%s %.1f) — %.2fx %s | %s %d | %s %.3f | %s %.3f %s = %.4fx %s",
-                    _TR("physics rate", "такт физики"), physClock.hz, _TR("Hz", "Гц"),
-                    _TR("actual", "факт"), physClock.achievedHz,
-                    physClock.displayRatio, _TR("of frame rate", "от частоты кадров"),
-                    _TR("ticks/frame", "тактов/кадр"), physClock.ticks,
-                    _TR("lattice steps/tick", "шагов решётки/такт"), stepsPerTick,
-                    _TR("sim time", "модельное время"), physClock.simTime, _TR("s", "с"),
-                    // wallScale — против НАСТОЯЩИХ часов: учитывает сознательно
-                    // пропущенное время (alt-tab, упор в предел тактов).
-                    physClock.wallScale, _TR("of real", "реального"));
-        if (physClock.droppedTime > 0.05)
-            ImGui::Text("%s %.2f %s", _TR("skipped real time", "пропущено реального времени"),
-                        physClock.droppedTime, _TR("s (long frames / tick limit)",
-                                                   "с (длинные кадры / предел тактов)"));
-        if (physClock.saturated)
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%s",
-                _TR("Physics is LAGGING behind real time (tick limit reached) — lower the rate or the load",
-                    "Физика ОТСТАЁТ от реального времени (достигнут предел тактов) — уменьшите частоту или нагрузку"));
+    const float fps = deltaTime > 1e-6f ? 1.0f / deltaTime : 0.0f;
+    if (lbmInitialized) {
+        ImGui::Text("#%d  |  RMS %.2e  |  %s  |  %dx%dx%d  |  Vmax %.2f %s  |  Lift %.3f N  Drag %.3f N  |  %.0f FPS",
+                    lbmCurrentStep, lbmResidualRho, useCUDA ? "CUDA" : "CPU",
+                    lbmNx, lbmNy, lbmNz, lbmMaxVelocityWorld, _TR("m/s", "м/с"),
+                    liftMagnitude, dragMagnitude, fps);
+    } else {
+        ImGui::Text("%s  |  %s: %d  |  Lift %.3f N  Drag %.3f N  |  %.0f FPS (%.1f %s)",
+                    useCUDA ? "CUDA" : "CPU",
+                    _TR("Tris", "Треуг."), modelVertexCount / 3,
+                    liftMagnitude, dragMagnitude, fps, perfFrameMs, _TR("ms", "мс"));
     }
-    // v1.30.0 — диагностика стала полнее: видно не только испорченные популяции,
-    // но и всё, что раньше подменялось молча (плотность вне диапазона, неконечные
-    // плотность/давление, срабатывание ограничителя |u| < 0.3, неконечный Cp).
-    if (lbmNegativePops > 0 || lbmBadPops > 0 || lbmRhoOutOfRange > 0 || lbmRhoNonFinite > 0 ||
-        lbmULimited > 0 || lbmPressureNonFinite > 0 || aeroCpNonFinite > 0)
-        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.2f, 1.0f), "%s: %lld / %lld | rho %lld+%lld | |u| %lld | p %lld | Cp %lld",
-                           _TR("solver anomalies (neg/replaced)", "аномалии решателя (минус/замены)"),
-                           lbmNegativePops, lbmBadPops, lbmRhoOutOfRange, lbmRhoNonFinite,
-                           lbmULimited, lbmPressureNonFinite, aeroCpNonFinite);
+    if (physClock.fixed && physClock.saturated) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(pal.warnCol, "[%s]", _TR("Clock lag", "Отставание"));
+    }
+    if (hasAnom) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(pal.warnCol, "[%s]", _TR("Anomalies", "Аномалии"));
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::TextColored(pal.textMuted, "F12: %s", _TR("Panels", "Панели"));
+
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+        float q = 0.5f * airDensity * flowSpeed * flowSpeed;
+        float cpLo = aeroCpAutoRange ? g_cpLo : aeroCpMin;
+        float cpHi = aeroCpAutoRange ? g_cpHi : aeroCpMax;
+        if (q > 1e-6f) { cpLo /= q; cpHi /= q; }
+        ImGui::BeginTooltip();
+        ImGui::Text("LBM: %dx%dx%d  |  rho %.5f  |  Cp [%.2f; %.2f]  |  Re %.0f  |  TKE %.2e",
+                    lbmNx, lbmNy, lbmNz, lbmAvgRho, cpLo, cpHi, aeroReNumber, lbmTKE);
+        ImGui::Text("%s: %.1f MB  |  %.1f FPS (%.2f ms)",
+                    _TR("Memory", "Память"),
+                    (float)(g_vertices.size() * 4 + g_distanceField.size() * 4) / (1024.0f * 1024.0f),
+                    fps, perfFrameMs);
+        if (physClock.fixed) {
+            ImGui::Text("%s: %.0f Hz (%s %.1f Hz)  |  sim %.2f s",
+                        _TR("Physics clock", "Такт физики"), physClock.hz,
+                        _TR("actual", "факт"), physClock.achievedHz, physClock.simTime);
+        }
+        if (hasAnom) {
+            ImGui::TextColored(pal.warnCol, "%s: neg %lld / bad %lld | rho %lld+%lld | |u| %lld | p %lld | Cp %lld",
+                               _TR("Solver anomalies", "Аномалии решателя"),
+                               lbmNegativePops, lbmBadPops, lbmRhoOutOfRange, lbmRhoNonFinite,
+                               lbmULimited, lbmPressureNonFinite, aeroCpNonFinite);
+        }
+        ImGui::EndTooltip();
+    }
 }
 
 } // namespace
@@ -1210,207 +1218,42 @@ if (L.props.valid()) {
     } else if (propsOpen && uiSt.workspace == 2) {
         caeDrawResultsProps();
     } else if (propsOpen) {
-    // ===== рабочее пространство «Модель»: прежняя панель аэродинамики =====
+    // ===== рабочее пространство «Модель»: свойства выбранного узла =====
     ImGui::SetWindowFontScale(uiFontScale);
+    const aeroui::ThemePalette& pal = aeroui::themePalette(uiSt.theme);
 
-ImGui::Text("%s: %.1f | %s: %.2f ms | v%s [%s]",
-    _TR("FPS", "Кадров/с"), deltaTime > 1e-6f ? 1.0f/deltaTime : 0.0f,
-    _TR("Frame", "Кадр"), perfFrameMs,
-    AEROS_VERSION_STRING, getCurrentLanguageName());
-ImGui::Text("%s: %d | %s: %d | %s: %dx%dx%d",
-    _TR("Vertices", "Вершин"), modelVertexCount,
-    _TR("Tris", "Треугольников"), modelVertexCount/3,
-    _TR("Voxel", "Вокселей"), g_voxNx, g_voxNy, g_voxNz);
-
-// ---------- v1.36.0 — что именно загружено и в каких единицах ----------
-// STL не хранит единиц: раньше программа молча обнуляла координаты > 1e6 и
-// никак не показывала, что приняла. Теперь единицы — явный выбор, а рядом
-// виден фактический размер модели в метрах и сетка, на которой идёт расчёт.
-if (!g_vertices.empty()) {
-    ImGui::Separator();
-    static const char* kUnitNamesRu[] = {"мм", "см", "м"};
-    static const char* kUnitNamesEn[] = {"mm", "cm", "m"};
-    const char* const* unitNames = (currentLanguage == Language::Russian)
-                                       ? kUnitNamesRu : kUnitNamesEn;
-    int units = aeroModelUnits;
-    ImGui::SetNextItemWidth(140.0f * uiFontScale);
-    if (ImGui::Combo(_TR("Model units", "Единицы модели"), &units, unitNames, 3)) {
-        if (units != aeroModelUnits) {
-            aeroModelUnits = units;
-            debugLogAction("модель", "единицы модели: %s", unitNames[units]);
-            // Перечитываем STL с новым масштабом. Демо-тела заданы в метрах —
-            // для них единицы не применяются (loadDemoBody передаёт масштаб 1).
-            if (dropfiles::classify(aeroModelPath) == dropfiles::Kind::Model) {
-                if (loadModel(aeroModelPath)) {
-                    caeSyncGeometry();
-                } else {
-                    debugLogAction("модель", "не удалось перечитать %s с новыми единицами",
-                                   aeroModelPath.c_str());
-                }
-            }
+    if (!g_vertices.empty()) {
+        const glm::vec3 modelSize = maxBB - minBB;
+        ImGui::TextColored(pal.textMuted, "%d %s  ·  %dx%dx%d  ·  %.2f×%.2f×%.2f m  ·  Re %.0f",
+                           modelVertexCount / 3, _TR("tris", "треуг."),
+                           g_voxNx, g_voxNy, g_voxNz,
+                           modelSize.x, modelSize.y, modelSize.z, aeroReNumber);
+        const VoxelPlan plan = voxelPlan(modelSize, voxelResolution, membudget::budgetBytes());
+        if (!plan.fits) {
+            ImGui::TextColored(pal.errCol, "%s",
+                               _TR("Grid exceeds memory budget — lower resolution in Voxel Mesh.",
+                                   "Сетка превышает бюджет памяти — снизьте разрешение в «Воксельная сетка»."));
         }
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", _TR("STL has no units. The selected value is applied when loading the file.",
-                                    "STL не хранит единицы. Выбранное значение применяется при загрузке файла."));
-    }
-    const glm::vec3 modelSize = maxBB - minBB;
-    ImGui::Text(_TR("Size: %.3f x %.3f x %.3f m", "Размер: %.3f x %.3f x %.3f м"),
-                modelSize.x, modelSize.y, modelSize.z);
-
-    // Пресеты точности: пользователь видит ИТОГОВУЮ сетку, память и оценку
-    // времени ДО запуска, а не узнаёт о грубой сетке из журнала после расчёта.
-    {
-        const int presets[3] = {24, 48, 96};
-        const char* labelRu[3] = {"Грубо (24)", "Средне (48)", "Точно (96)"};
-        const char* labelEn[3] = {"Coarse (24)", "Medium (48)", "Fine (96)"};
-        for (int i = 0; i < 3; ++i) {
-            if (i) ImGui::SameLine();
-            if (ImGui::SmallButton(currentLanguage == Language::Russian ? labelRu[i] : labelEn[i])) {
-                voxelResolution = presets[i];
+        if (!g_voxelThinWarning.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.warnCol);
+            ImGui::TextWrapped("%s", g_voxelThinWarning.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::SmallButton(_TR("Increase resolution", "Увеличить разрешение"))) {
+                const int next = std::min(512, std::max(8, g_voxelUsedRes * 2));
+                voxelResolution = next;
                 if (reloadActiveModel()) caeSyncGeometry();
             }
         }
-        const VoxelPlan plan = voxelPlan(modelSize, voxelResolution, membudget::budgetBytes());
-        // Оценка времени — по модели из замеров (voxelizeEstimateMs), а не по
-        // одной константе: прежняя формула «0.4 с на 262k ячеек» занижала
-        // время для моделей в 1 млн треугольников примерно вдвое.
-        const double estSec = voxelizeEstimateMs(modelVertexCount / 3, plan.cells) / 1000.0;
-        ImGui::Text(_TR("Plan: %dx%dx%d, ~%s RAM, ~%.2f s (estimate)",
-                        "План: %dx%dx%d, ~%s ОЗУ, ~%.2f с (оценка)"),
-                    plan.nx, plan.ny, plan.nz,
-                    membudget::formatBytes(plan.bytes).c_str(), estSec);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", _TR("Measured model: up to 15% error on the machine where it was "
-                                       "calibrated; on a slower CPU the real time grows proportionally. "
-                                       "Actual time of the last voxelization is shown below.",
-                                       "Модель по замерам: ошибка до 15 % на машине калибровки; на более "
-                                       "медленном CPU фактическое время больше пропорционально. "
-                                       "Фактическое время последней вокселизации показано ниже."));
-        // Факт вместо прогноза: после первой загрузки известно реальное время.
-        // На машине в 3 раза медленнее эталонной (например, GitHub runner)
-        // прогноз ошибается именно на этот множитель — и это видно.
-        if (g_voxelLastMs > 0.0)
-            ImGui::TextDisabled(_TR("Last voxelization: %.0f ms", "Последняя вокселизация: %.0f мс"),
-                                g_voxelLastMs);
-        if (!plan.fits) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.38f, 1.0f));
-            ImGui::TextWrapped("%s", _TR("This grid does not fit in the memory budget — pick a coarser preset.",
-                                         "Эта сетка не влезает в бюджет памяти — выберите пресет грубее."));
+        if (!g_voxelBuildError.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, pal.errCol);
+            ImGui::TextWrapped("%s", g_voxelBuildError.c_str());
             ImGui::PopStyleColor();
         }
-    }
-    ImGui::Text(_TR("Voxel grid: %dx%dx%d (%d across the largest side), %lld solid cells",
-                    "Сетка: %dx%dx%d (разрешение %d по большей стороне), твёрдых ячеек %lld"),
-                g_voxNx, g_voxNy, g_voxNz, g_voxelUsedRes, g_voxelSolidCells);
-    // Сетка рендера (воксели объекта) и сетка расчёта (домен LBM с паддингом) —
-    // разные числа. Показываем оба, чтобы «разрешение 48» не принимали за
-    // размер расчётной области.
-    if (lbmInitialized)
-        ImGui::Text(_TR("Solver domain: %dx%dx%d cells, body resolution %d",
-                        "Домен расчёта: %dx%dx%d ячеек, разрешение тела %d"),
-                    lbmNx, lbmNy, lbmNz, g_voxelUsedRes);
-    if (!g_voxelThinWarning.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.25f, 1.0f));
-        ImGui::TextWrapped("%s", g_voxelThinWarning.c_str());
-        ImGui::PopStyleColor();
-        if (ImGui::Button(_TR("Increase resolution", "Увеличить разрешение"))) {
-            const int next = std::min(512, std::max(8, g_voxelUsedRes * 2));
-            voxelResolution = next;
-            if (reloadActiveModel()) caeSyncGeometry();
-        }
-    }
-    if (!g_voxelBuildError.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.38f, 1.0f));
-        ImGui::TextWrapped("%s", g_voxelBuildError.c_str());
-        ImGui::PopStyleColor();
+    } else {
+        ImGui::TextColored(pal.textMuted, "%s", _TR("No geometry loaded — File → Open STL",
+                                                     "Нет геометрии — Файл → Открыть модель"));
     }
     ImGui::Separator();
-}
-ImGui::Text("LBM: %dx%dx%d=%d | OpenMP: %d | %s", lbmNx, lbmNy, lbmNz, lbmNx*lbmNy*lbmNz, perfOpenMPThreads,
-#ifdef _OPENMP
-    "ON"
-#else
-    "OFF"
-#endif
-);
-float machCurrent = flowSpeed/(speedOfSound+1e-6f);
-ImGui::Text("%s: %s | Re: %.0f | Mach: %.3f | Mem: %.1f MB",
-    _TR("Backend", "Движок"), lbmParams.enabled ? "LBM Realistic" : "Potential+Wake",
-    aeroReNumber, machCurrent, (float)(g_vertices.size() * 4 + g_distanceField.size() * 4) / (1024.0f * 1024.0f));
-if (!aeroLastScreenshotPath.empty()) ImGui::Text("%s: %s", _TR("Last Screenshot", "Последний скриншот"), aeroLastScreenshotPath.c_str());
-if (!aeroLastCSVPath.empty()) ImGui::Text("%s: %s", _TR("Last CSV", "Последний CSV"), aeroLastCSVPath.c_str());
-ImGui::Separator();
-
-// ---------- v1.27.0 — быстрая панель: главное всегда под рукой ----------
-// Раньше за каждой из этих кнопок нужно было раскрывать свой раздел и искать её
-// в длинном списке; теперь они в одной строке под статусом.
-{
-    if (ImGui::Button(_TR("Model (F1)", "Модель (F1)"))) {
-        showModel = !showModel;
-        debugLogAction("кнопка", "показ модели: %s", showModel ? "да" : "нет");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Pressure (F2)", "Давление (F2)"))) {
-        showPressure = !showPressure;
-        if (showPressure) updateVertexColors();
-        debugLogAction("кнопка", "карта давления: %s", showPressure ? "да" : "нет");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Streamlines (F3)", "Линии (F3)"))) {
-        showStreamlines = !showStreamlines;
-        if (showStreamlines) computeStreamlines();
-        debugLogAction("кнопка", "линии тока: %s", showStreamlines ? "да" : "нет");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Slice (F4)", "Срез (F4)"))) {
-        showSlicePlane = !showSlicePlane; aeroShowSlice = showSlicePlane;
-        debugLogAction("кнопка", "срез CFD: %s", showSlicePlane ? "да" : "нет");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Shot (F5)", "Кадр (F5)"))) aeroScreenshotRequested = true;
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("CSV (F6)", "CSV (F6)"))) aeroCSVExportRequested = true;
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Recorder (F7)", "Самописец (F7)"))) {
-        tlEnabled = !tlEnabled;
-        if (tlEnabled) { tlPlaying = false; timelapseClear(); tlShowWindow = true; }
-        debugLogAction("кнопка", "запись таймлапса: %s", tlEnabled ? "ВКЛ" : "ВЫКЛ");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Play (F8)", "Просмотр (F8)"))) {
-        if (timelapseFrameCount() > 0) { tlPlaying = !tlPlaying; tlShowWindow = true; }
-        else debugLogAction("кнопка", "просмотр таймлапса: записи ещё нет");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Full window (F11)", "На всё окно (F11)"))) {
-        tlFullscreen = !tlFullscreen;
-        if (tlFullscreen) tlShowWindow = true;
-        debugLogAction("кнопка", "самописец на всё окно: %s", tlFullscreen ? "ВКЛ" : "ВЫКЛ");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Panels (F12)", "Панели (F12)"))) {
-        // состояние компоновки одно: прежние флаги обновятся из него в этом же кадре
-        uiLayoutState().panelsVisible = !uiLayoutState().panelsVisible;
-        debugLogAction("кнопка", "панели интерфейса: %s",
-                       uiLayoutState().panelsVisible ? "показаны" : "скрыты");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Journal (F9)", "Журнал (F9)"))) {
-        bool dbgOn = !debugLogEnabled();
-        debugLogSetEnabled(dbgOn);
-        debugLogSetPhysics(dbgOn);
-        debugLogSetOverlay(dbgOn);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Report (F10)", "Отчёт (F10)")))
-        g_lastDebugReportPath = debugLogSaveReport();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(96.0f);
-    if (ImGui::SliderFloat(_TR("UI scale", "Масштаб"), &uiScale, 0.8f, 1.8f, "%.2fx"))
-        debugLogAction("интерфейс", "масштаб шрифта панелей %.2f", uiScale);
-}
-ImGui::Separator();
 
 
 // Language selector — always on top
@@ -1444,19 +1287,15 @@ if (uiSelectedLeaf == 1 && ImGui::CollapsingHeader(_TR("Language / Язык", "�
         "Весь интерфейс поддерживает русский и английский. Переключайте язык в любой момент."));
 }
 
-if (uiSelectedLeaf == 2 && ImGui::CollapsingHeader(_TR("Performance v1.19.0", "Производительность v1.19.0"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 2 && ImGui::CollapsingHeader(_TR("Performance", "Производительность"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("%s: %.2f ms (%.1f FPS) | LBM: %.2f ms",
         _TR("Frame", "Кадр"), perfFrameMs, perfFrameMs>1e-3f?1000.0f/perfFrameMs:0, perfLBMms);
     ImGui::Text("%s: %.2f ms | %s: %.2f ms | %s: %.2f ms",
         _TR("Streamlines", "Линии тока"), perfStreamlinesMs,
         _TR("Forces", "Силы"), perfForcesMs,
-        _TR("Streamlines", "Линии тока"), perfStreamlinesMs);
-    ImGui::Text("%s: %.2f ms", _TR("Voxel", "Воксель"), perfVoxelMs);
+        _TR("Voxel", "Воксель"), perfVoxelMs);
     if (lbmInitialized) {
         int total = lbmNx*lbmNy*lbmNz;
-        // v1.29.0 — при фиксированном такте решатель делает НЕ stepsPerFrame шагов,
-        // а столько, сколько набралось по модельному времени (physClock.latticeSteps).
-        // Считать MLUPS по stepsPerFrame значило показывать выдуманную производительность.
         int stepsDone = (physClock.fixed && physClock.latticeSteps > 0)
                             ? physClock.latticeSteps : lbmParams.stepsPerFrame;
         if (stepsDone < 1) stepsDone = 1;
@@ -1466,26 +1305,17 @@ if (uiSelectedLeaf == 2 && ImGui::CollapsingHeader(_TR("Performance v1.19.0", "�
             _TR("steps/frame", "шагов/кадр"), lbmTimeMs, lbmTKE);
         ImGui::Text("Re: %.0f | Conv: %.2e | %s: %d | %s",
             lbmReynolds, lbmConvergence, _TR("Steps", "Шагов"), lbmCurrentStep, lbmConverged?_TR("YES","ДА"):_TR("NO","НЕТ"));
-        // v1.26.0: мин/макс давления считаются один раз за шаг решателя (lbm.cpp),
-        // а не полным проходом по всей сетке каждый кадр — на 128^3 это были
-        // миллионы сравнений на кадр только ради строки текста.
         ImGui::Text("%s: [%.2f, %.2f] | MaxVel LB %.3f World %.2f m/s",
             _TR("Pressure", "Давление"), lbmPressureMin, lbmPressureMax, lbmMaxVelocityLB, lbmMaxVelocityWorld);
         ImGui::Text("%s: RMS drho %.3e | dUmax %.3e", _TR("Residual", "Остаток"), lbmResidualRho, lbmResidualU);
-        // v1.27.0 — аномалии решателя видны сразу: нули означают чистый расчёт,
-        // а рост появляется раньше, чем плотность выйдет за пределы 0.8..1.2.
         if (lbmNegativePops > 0 || lbmBadPops > 0)
-            ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.2f, 1.0f),
+            ImGui::TextColored(pal.warnCol,
                                "%s: %lld | %s: %lld",
                                _TR("negative populations", "отрицательных популяций"), lbmNegativePops,
                                _TR("replaced (non-physical)", "заменено (нефизических)"), lbmBadPops);
         else
             ImGui::Text("%s: 0 | %s: 0", _TR("negative populations", "отрицательных популяций"),
                         _TR("replaced (non-physical)", "заменено (нефизических)"));
-        // v1.30.0 — явная диагностика вместо тихой подмены. Раньше плотность
-        // молча обрезалась до [0.8; 1.2] внутри равновесных популяций, а давление
-        // — по скоростному напору; теперь данных это не касается, а каждое
-        // вмешательство решателя видно по счётчикам:
         ImGui::Text("%s: %s %lld | %s %lld | %s %lld | %s %lld | %s %lld",
                     _TR("Diagnostics per step", "Диагностика за шаг"),
                     _TR("rho out of [0.5;1.5]", "rho вне [0.5;1.5]"), lbmRhoOutOfRange,
@@ -1507,15 +1337,9 @@ if (uiSelectedLeaf == 2 && ImGui::CollapsingHeader(_TR("Performance v1.19.0", "�
         snprintf(overlay, sizeof(overlay), "%s %.1f ms", _TR("Frame", "Кадр"), perfFrameMs);
         ImGui::PlotLines(_TR("Frame Time", "Время кадра"), frameHistory, 100, histIdx, overlay, 0, 100, ImVec2(0,60));
     }
-    ImGui::Separator();
-    ImGui::Text("%s v1.19.0:", _TR("Features", "Возможности"));
-    ImGui::BulletText("%s", _TR("Mach + Helicity + Total Pressure visualization", "Визуализация Маха + Спиральности + Полного давления"));
-    ImGui::BulletText("%s", _TR("Screenshot BMP + CSV export + settings save/load", "Скриншот BMP + экспорт CSV + сохранение настроек"));
-    ImGui::BulletText("%s", _TR("Adaptive LBM + RK4 particles + surface streamlines", "Адаптивный LBM + частицы RK4 + поверхностные линии тока"));
-    ImGui::BulletText("%s", _TR("Multilingual EN/RU + Cyrillic font support", "Мультиязычность EN/RU + поддержка кириллицы"));
 }
 
-if (uiSelectedLeaf == 3 && ImGui::CollapsingHeader(_TR("FSR & Optimizations v1.19.0 — Super Resolution", "FSR и Оптимизации v1.19.0 — Супер Разрешение"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 3 && ImGui::CollapsingHeader(_TR("Upscaling (FSR) & Rendering", "Масштабирование (FSR) и рендер"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("%s: %.2f ms | %s: %.2f ms | %s: %d tris culled",
         _TR("FSR", "ФСР"), perfFSRms,
         _TR("Culling", "Отсечение"), perfCullingMs,
@@ -1584,15 +1408,9 @@ if (uiSelectedLeaf == 3 && ImGui::CollapsingHeader(_TR("FSR & Optimizations v1.1
     if (limitFPS) ImGui::SliderFloat(_TR("Max FPS", "Макс FPS"), &maxFPS, 15.0f, 240.0f, "%.0f");
     ImGui::Checkbox(_TR("Frame Pacing", "Плавность кадров"), &optFramePacing);
     if (optFramePacing) ImGui::SliderFloat(_TR("Target FPS", "Целевой FPS"), &optTargetFPS, 15.0f, 144.0f, "%.0f");
-
-    ImGui::Separator();
-    ImGui::BulletText("%s", _TR("FSR: render low-res, upscale with EASU+RCAS", "FSR: рендер в низком разрешении, апскейл EASU+RCAS"));
-    ImGui::BulletText("%s", _TR("Frustum culling: skip off-screen", "Отсечение: пропуск вне экрана"));
-    ImGui::BulletText("%s", _TR("Early-Z: opaque first, less overdraw", "Early-Z: непрозрачные первыми, меньше перерисовок"));
-    ImGui::BulletText("%s", _TR("Dynamic LOD: less particles when far/slow", "Динамический LOD: меньше частиц вдали/при лагах"));
 }
 
-if (uiSelectedLeaf == 4 && ImGui::CollapsingHeader(_TR("Frame Generation v1.19.0 — Custom FG", "Генерация кадров v1.19.0 — Собственная ГП"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 4 && ImGui::CollapsingHeader(_TR("Frame Generation", "Генерация кадров"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("%s: %.2f ms | Motion: %.2f ms | Interp: %.2f ms | Eff FPS: %.1f",
         _TR("FG", "ГП"), perfFGms, perfMotionMs, perfInterpMs, fgEffectiveFPS);
     ImGui::Text("%s: %d real + %d gen = %d total | %s: %s",
@@ -1600,7 +1418,6 @@ if (uiSelectedLeaf == 4 && ImGui::CollapsingHeader(_TR("Frame Generation v1.19.0
         _TR("History", "История"), fgHasHistory ? _TR("YES","ДА") : _TR("NO","НЕТ"));
 
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Custom Frame Generation — like DLSS FG / FSR FG", "Собственная генерация кадров — как DLSS FG / FSR FG"));
     ImGui::Checkbox(_TR("Enable Frame Generation", "Включить генерацию кадров"), &fgEnabled);
     if (fgEnabled) {
         const char* fgModesEn[] = {"Off", "2x — 1 gen / 2x FPS", "3x — 2 gen / 3x FPS", "4x — 3 gen / 4x FPS"};
@@ -1618,11 +1435,11 @@ if (uiSelectedLeaf == 4 && ImGui::CollapsingHeader(_TR("Frame Generation v1.19.0
         ImGui::SliderFloat(_TR("Blend Strength", "Сила бленда"), &fgBlendStrength, 0.0f, 1.0f, "%.2f");
         ImGui::Checkbox(_TR("Use Motion Vectors (camera)", "Использовать векторы движения (камера)"), &fgUseMotionVectors);
         ImGui::Checkbox(_TR("Use Optical Flow (fallback)", "Использовать оптический поток (запасной)"), &fgUseOpticalFlow);
-        ImGui::Checkbox(_TR("Low Latency (Reflex-like)", "Низкая задержка (как Reflex)"), &fgLowLatency);
+        ImGui::Checkbox(_TR("Low Latency", "Низкая задержка"), &fgLowLatency);
         ImGui::Checkbox(_TR("Async Generation", "Асинхронная генерация"), &fgAsync);
         ImGui::Checkbox(_TR("Show FG Debug (motion/occlusion)", "Показывать отладку ГП (движение/окклюзия)"), &fgShowDebug);
         if (fgShowDebug) {
-            ImGui::Text("%s: red=occlusion, gray=motion length", _TR("Debug", "Отладка"));
+            ImGui::TextDisabled("%s: red = occlusion, gray = motion magnitude", _TR("Debug", "Отладка"));
         }
         ImGui::Separator();
         ImGui::Text("Multiplier: %dx | Effective: %.1f FPS (from %.1f real)",
@@ -1630,55 +1447,46 @@ if (uiSelectedLeaf == 4 && ImGui::CollapsingHeader(_TR("Frame Generation v1.19.0
         ImGui::Text("Real: %d | Generated: %d | Total: %d",
             fgRealCount, fgGeneratedCount, fgRealCount+fgGeneratedCount);
     }
-
-    ImGui::Separator();
-    ImGui::Text("%s:", _TR("How it works", "Как работает"));
-    ImGui::BulletText("%s", _TR("1. Render real frame to FG FBO (with FSR if enabled)", "1. Рендер реального кадра в FBO ГП (с FSR если вкл)"));
-    ImGui::BulletText("%s", _TR("2. Compute motion vectors from depth + camera matrices", "2. Вычисление векторов движения из глубины + матриц камеры"));
-    ImGui::BulletText("%s", _TR("3. Generate interpolated frames at alpha=0.33/0.5/0.66", "3. Генерация интерполированных кадров при alpha=0.33/0.5/0.66"));
-    ImGui::BulletText("%s", _TR("4. Motion-compensated warp + occlusion handling + clamp", "4. Компенсация движения + обработка окклюзий + ограничение"));
-    ImGui::BulletText("%s", _TR("5. Present generated + real with frame pacing", "5. Показ сгенерированных + реальных с pacing"));
-    ImGui::BulletText("%s", _TR("Like DLSS FG but custom — no tensor cores needed", "Как DLSS FG но своё — без тензорных ядер"));
 }
 
-if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 — Ultra Photo Mode", "Реалистичная Аэро v1.19.0 — Ультра Фото Режим"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Aerodynamic Visualization", "Аэродинамическая визуализация"), ImGuiTreeNodeFlags_DefaultOpen)) {
     const char* visModesEn[] = {
-        "Pressure Cp (NASCAR rainbow)",
-        "Velocity |U| (UAV/Cybertruck)",
+        "Pressure Cp",
+        "Velocity |U|",
         "Vorticity |w|",
-        "Q-Criterion (vortices)",
-        "Turbulent TKE",
+        "Q-Criterion",
+        "Turbulent KE (TKE)",
         "Skin Friction Cf",
         "Boundary Layer",
         "Mach Number",
         "Helicity",
         "Total Pressure",
-        "Schlieren |∇ρ| — wind tunnel",
+        "Schlieren |∇ρ|",
         "Shadowgraph ∇²ρ",
         "Volumetric Smoke",
         "Shock Waves",
-        "Aeroacoustics Lighthill",
+        "Aeroacoustics (Lighthill)",
         "Temperature",
         "LIC Surface"
     };
     const char* visModesRu[] = {
-        "Давление Cp (NASCAR радуга)",
-        "Скорость |U| (UAV/Cybertruck)",
+        "Давление Cp",
+        "Скорость |U|",
         "Завихренность |w|",
-        "Q-Критерий (вихри)",
+        "Q-критерий (вихри)",
         "Турбулентная энергия TKE",
         "Трение Cf",
         "Погранслой",
-        "Число Маха (НОВОЕ v1.9.0)",
-        "Спиральность (НОВОЕ v1.9.0)",
-        "Полное давление (НОВОЕ v1.9.0)",
-        "Шлирен |∇ρ| (НОВОЕ v1.19.0) — как в трубе",
-        "Теневой ∇²ρ (НОВОЕ v1.19.0)",
-        "Объемный дым (НОВОЕ v1.19.0)",
-        "Скачки уплотнения (НОВОЕ v1.19.0)",
-        "Аэроакустика Lighthill (НОВОЕ v1.19.0)",
-        "Температура (НОВОЕ v1.19.0)",
-        "LIC Surface (НОВОЕ v1.19.0)"
+        "Число Маха",
+        "Спиральность",
+        "Полное давление",
+        "Шлирен |∇ρ|",
+        "Теневой ∇²ρ",
+        "Объёмный дым",
+        "Скачки уплотнения",
+        "Аэроакустика (Lighthill)",
+        "Температура",
+        "Поверхностный LIC"
     };
     int visIdx = (int)aeroVisMode;
     if (isRussian()) {
@@ -1692,8 +1500,8 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
             if (showPressure) updateVertexColors();
         }
     }
-    const char* cmapModesEn[] = { "Rainbow (NASCAR/UAV)", "Viridis", "Parula", "CoolWarm" };
-    const char* cmapModesRu[] = { "Радуга (NASCAR/UAV)", "Viridis", "Parula", "CoolWarm" };
+    const char* cmapModesEn[] = { "Rainbow", "Viridis", "Parula", "CoolWarm" };
+    const char* cmapModesRu[] = { "Радуга", "Viridis", "Parula", "CoolWarm" };
     if (isRussian()) {
         if (ImGui::Combo("Цветовая схема", &aeroColorMap, cmapModesRu, IM_ARRAYSIZE(cmapModesRu))) {
             if (showPressure) updateVertexColors();
@@ -1705,14 +1513,14 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
             computeStreamlines();
         }
     }
-    ImGui::Checkbox(_TR("Color Streamlines by Velocity (photo 2)", "Окраска линий тока по скорости (фото 2)"), &aeroColorStreamlinesByVelocity);
+    ImGui::Checkbox(_TR("Color Streamlines by Velocity", "Окраска линий тока по скорости"), &aeroColorStreamlinesByVelocity);
     ImGui::Checkbox(_TR("Highlight Flow Separation", "Подсветка отрыва потока"), &aeroShowSeparation);
-    ImGui::Checkbox(_TR("Show Wake (photo 5)", "Показывать след (фото 5)"), &aeroShowWake);
+    ImGui::Checkbox(_TR("Show Wake", "Показывать след"), &aeroShowWake);
     if (aeroShowWake) ImGui::SliderFloat(_TR("Wake Opacity", "Прозрачность следа"), &aeroWakeOpacity, 0.0f, 1.0f);
     ImGui::Checkbox(_TR("Show Vortices (Q)", "Показывать вихри (Q)"), &aeroShowVortices);
     ImGui::Checkbox(_TR("Show Boundary Layer", "Показывать погранслой"), &aeroShowBoundaryLayer);
-    ImGui::Checkbox(_TR("Realistic PBR Lighting", "Реалистичное PBR освещение"), &aeroUseRealisticLighting);
-    if (ImGui::Checkbox(_TR("Ground Effect (cars, photo 2/5)", "Эффект земли (авто, фото 2/5)"), &aeroGroundEffect)) {
+    ImGui::Checkbox(_TR("PBR Lighting", "PBR освещение"), &aeroUseRealisticLighting);
+    if (ImGui::Checkbox(_TR("Ground Effect", "Эффект земли"), &aeroGroundEffect)) {
         lbmParams.useGround = aeroGroundEffect;
         lbmParams.groundHeight = aeroGroundHeight;
     }
@@ -1752,19 +1560,19 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         }
     }
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("v1.9.0 New Features", "Новые фичи v1.9.0"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Additional Fields", "Дополнительные поля"));
     ImGui::Checkbox(_TR("Surface Streamlines", "Поверхностные линии тока"), &aeroSurfaceStreamlines);
     ImGui::Checkbox(_TR("Adaptive LBM Steps", "Адаптивные шаги LBM"), &aeroAdaptiveLBM);
     ImGui::Checkbox(_TR("Show Helicity", "Показывать спиральность"), &aeroShowHelicity);
     ImGui::Checkbox(_TR("Show Total Pressure", "Показывать полное давление"), &aeroShowTotalPressure);
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Ref Area for Cd/Cl", "Площадь для Cd/Cl"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Reference Area (Cd/Cl)", "Характерная площадь (Cd/Cl)"));
     ImGui::Checkbox(_TR("Auto Ref Area", "Авто площадь"), &aeroAutoRefArea);
     if (!aeroAutoRefArea) ImGui::SliderFloat(_TR("Ref Area", "Площадь"), &aeroRefArea, 0.01f, 20.0f, "%.3f m2");
     else ImGui::Text("Auto: %.4f m2 (from BB) | Re=%.0f", aeroRefArea, aeroReNumber);
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Presets (like photos)", "Пресеты (как на фото)"));
-    if (ImGui::Button(_TR("Car Preset (NASCAR/Cybertruck)", "Пресет Авто (NASCAR/Cybertruck)"))) {
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Quick Presets", "Быстрые пресеты"));
+    if (ImGui::Button(_TR("Ground Vehicle", "Автомобиль"))) {
         aeroVisMode = AeroVisMode::Pressure;
         aeroGroundEffect = true;
         aeroGroundHeight = 0.0f;
@@ -1785,7 +1593,7 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         updateVertexColors(); computeStreamlines();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("UAV Preset (photo 1)", "Пресет БПЛА (фото 1)"))) {
+    if (ImGui::Button(_TR("UAV / Velocity", "БПЛА / Скорость"))) {
         aeroVisMode = AeroVisMode::VelocityMagnitude;
         aeroGroundEffect = false;
         aeroColorStreamlinesByVelocity = true;
@@ -1799,7 +1607,7 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         updateVertexColors(); computeStreamlines();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Airfoil Preset (photo 3)", "Пресет Профиль (фото 3)"))) {
+    if (ImGui::Button(_TR("Airfoil Cp", "Профиль Cp"))) {
         aeroVisMode = AeroVisMode::Pressure;
         aeroGroundEffect = false;
         aeroColorStreamlinesByVelocity = false;
@@ -1811,7 +1619,7 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         if (lbmInitialized) resetLBM(); else initLBM();
         updateVertexColors(); computeStreamlines();
     }
-    if (ImGui::Button(_TR("Turbulent Wake (photo 5)", "Турбулентный след (фото 5)"))) {
+    if (ImGui::Button(_TR("Vorticity Wake", "Вихревой след"))) {
         aeroVisMode = AeroVisMode::Vorticity;
         aeroColorMap = 0;
         aeroShowWake = true;
@@ -1825,7 +1633,7 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         updateVertexColors(); computeStreamlines();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Mach Preset (NEW)", "Пресет Мах (НОВОЕ)"))) {
+    if (ImGui::Button(_TR("Mach Field", "Поле Маха"))) {
         aeroVisMode = AeroVisMode::MachNumber;
         aeroColorMap = 0;
         aeroMachEffects = true;
@@ -1834,7 +1642,7 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         updateVertexColors(); computeStreamlines();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Helicity Preset (NEW)", "Пресет Спиральность (НОВОЕ)"))) {
+    if (ImGui::Button(_TR("Helicity", "Спиральность"))) {
         aeroVisMode = AeroVisMode::Helicity;
         aeroColorMap = 0;
         aeroShowHelicity = true;
@@ -1842,12 +1650,12 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         if (lbmInitialized) resetLBM(); else initLBM();
         updateVertexColors(); computeStreamlines();
     }
-    if (ImGui::Button(_TR("Viridis Style", "Стиль Viridis"))) {
+    if (ImGui::Button(_TR("Viridis Map", "Схема Viridis"))) {
         aeroColorMap = 1;
         updateVertexColors(); computeStreamlines();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Enable Realistic LBM", "Включить реалистичный LBM"))) {
+    if (ImGui::Button(_TR("Enable LBM", "Включить LBM"))) {
         lbmParams.enabled = true;
         lbmParams.useConvectiveOutlet = true;
         lbmParams.useTurbulence = true;
@@ -1864,8 +1672,8 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
         shutdownLBM();
     }
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Interesting Presets", "Интересные пресеты"));
-    if (ImGui::Button(_TR("Schlieren Wind Tunnel", "Шлирен Аэр труба"))) {
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Optical & Diagnostic Presets", "Оптика и диагностика"));
+    if (ImGui::Button(_TR("Schlieren Optics", "Шлирен-оптика"))) {
         aeroVisMode = AeroVisMode::Schlieren;
         aeroSchlierenEnabled = true;
         aeroSchlierenSensitivity = 1.2f;
@@ -1917,10 +1725,9 @@ if (uiSelectedLeaf == 5 && ImGui::CollapsingHeader(_TR("Realistic Aero v1.19.0 �
     }
 }
 
-if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Interesting v1.19.0 — Schlieren, Smoke, Shocks, Vortex, Flight", "Интересное v1.19.0 — Шлирен, Дым, Скачки, Вихри, Полет"), ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Text("%s", _TR("Real wind tunnel visualizations & flight dynamics", "Реальные визуализации из трубы и динамика полета"));
+if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Flow Effects & 6-DoF Flight", "Эффекты потока и полёт 6-DoF"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Schlieren & Shadowgraph (real wind tunnel optics)", "Шлирен и теневой (реальная оптика трубы)"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Schlieren & Shadowgraph", "Шлирен и теневой метод"));
     ImGui::Checkbox(_TR("Enable Schlieren", "Включить шлирен"), &aeroSchlierenEnabled);
     if (aeroSchlierenEnabled) {
         ImGui::SliderFloat(_TR("Sensitivity", "Чувствительность"), &aeroSchlierenSensitivity, 0.1f, 5.0f, "%.2f");
@@ -1964,7 +1771,7 @@ if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Interesting v1.19.0 — 
         if (ImGui::Button(_TR("Extract Vortex Cores", "Найти вихри"))) extractVortexCores();
     }
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Flight Dynamics 6DOF — model really flies!", "Динамика полета 6DOF — модель реально летит!"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("6-DoF Flight Dynamics", "Динамика полёта 6-DoF"));
     ImGui::Checkbox(_TR("Flight Mode", "Режим полета"), &aeroFlightMode);
     if (aeroFlightMode) {
         ImGui::SliderFloat(_TR("Mass (kg)", "Масса (кг)"), &aeroFlightMass, 0.1f, 10.0f, "%.2f");
@@ -1973,10 +1780,10 @@ if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Interesting v1.19.0 — 
         ImGui::Checkbox(_TR("Auto Trim", "Авто-триммирование"), &aeroFlightAutoTrim);
         ImGui::Text("  Pos: (%.2f, %.2f, %.2f) | Vel: %.2f m/s", aeroFlightPos.x, aeroFlightPos.y, aeroFlightPos.z, aeroFlightVelocity);
         ImGui::Text("  Angles: pitch %.1f° yaw %.1f° roll %.1f°", aeroFlightAngles.x*57.29578f, aeroFlightAngles.y*57.29578f, aeroFlightAngles.z*57.29578f);
-        ImGui::Text("  Alt: %.2f m | %s", aeroFlightAltitude, isFlightFlying() ? "FLYING!" : g_flightState.onGround ? "ON GROUND" : "FALLING");
+        ImGui::Text("  Alt: %.2f m | %s", aeroFlightAltitude, isFlightFlying() ? "FLYING" : g_flightState.onGround ? "ON GROUND" : "DESCENDING");
         if (ImGui::Button(_TR("Reset Flight", "Сброс полета"))) resetFlightDynamics();
         ImGui::SameLine();
-        if (ImGui::Button(_TR("Takeoff!", "Взлет!"))) { aeroFlightThrust = 10.0f; g_flightState.velocity.y = 2.0f; }
+        if (ImGui::Button(_TR("Launch", "Старт"))) { aeroFlightThrust = 10.0f; g_flightState.velocity.y = 2.0f; }
     }
     ImGui::Separator();
     ImGui::Text("%s:", _TR("LIC — Line Integral Convolution", "LIC — Интегральная свертка"));
@@ -2007,51 +1814,37 @@ if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Interesting v1.19.0 — 
     ImGui::Checkbox(_TR("Show Temperature", "Показывать температуру"), &aeroShowTemperature);
 }
 
-if (uiSelectedLeaf == 7 && ImGui::CollapsingHeader(_TR("Lite — Weak Devices i3-3xxx / HD 4000 / Ultra-Lite", "Lite — Слабые устройства i3-3xxx / HD 4000 / Ultra-Lite"), ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Text("%s", getLiteInfoString());
-    ImGui::Text("%s: %s", _TR("Lite Mode", "Lite режим"), isLiteMode() ? (isUltraLiteMode() ? "ULTRA-LITE Potato" : "ON — Optimized for weak devices") : "OFF — Full version");
-    ImGui::Text("%s: %d", _TR("HW Threads", "Потоков CPU"), std::thread::hardware_concurrency());
-    ImGui::Text("%s: %d", _TR("Max Threads", "Макс потоков"), getLiteMaxThreads() >0 ? getLiteMaxThreads() : (int)std::thread::hardware_concurrency());
-    ImGui::Text("%s: %s", _TR("Battery", "Батарея"), isBatteryPower() ? "On battery — saver ON" : "On AC");
-    ImGui::Text("%s: %s", _TR("Low RAM", "Мало RAM"), isLowMemorySystem() ? "Yes <4GB — Lite recommended" : "No");
-    ImGui::Text("%s: %s", _TR("Detected", "Определено"), getPresetName(detectHardwarePreset()));
-    ImGui::Text("%s: %s", _TR("Current Preset", "Текущий пресет"), getPresetName(g_currentPreset));
-    ImGui::Text("VRAM est: %.1f MB, RAM est: %.1f MB, FPS avg: %.1f", getEstimatedVRAMUsageMB(), getEstimatedRAMUsageMB(), g_currentFPSAverage);
+if (uiSelectedLeaf == 7 && ImGui::CollapsingHeader(_TR("Hardware Quality Profile", "Профиль производительности"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Text("%s: %s", _TR("Active Profile", "Текущий профиль"), getPresetName(g_currentPreset));
+    ImGui::TextDisabled("%s | %s: %d (%s %d) | %s: %s",
+                        getLiteInfoString(),
+                        _TR("Threads", "Потоки"), std::thread::hardware_concurrency(),
+                        _TR("max", "макс."), getLiteMaxThreads() > 0 ? getLiteMaxThreads() : (int)std::thread::hardware_concurrency(),
+                        _TR("Power", "Питание"), isBatteryPower() ? _TR("Battery", "Батарея") : _TR("AC", "Сеть"));
+    ImGui::TextDisabled("%s: %s  ·  VRAM ~%.1f MB  ·  RAM ~%.1f MB  ·  FPS %.1f",
+                        _TR("Detected", "Рекомендуемый"), getPresetName(detectHardwarePreset()),
+                        getEstimatedVRAMUsageMB(), getEstimatedRAMUsageMB(), g_currentFPSAverage);
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Presets", "Пресеты"));
-    if (ImGui::Button("Potato (Ultra-Lite)")) { applyPreset(LiteQualityPreset::Potato); }
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Presets", "Пресеты"));
+    if (ImGui::Button(_TR("Minimal (Ultra-Lite)", "Минимальный (Ultra-Lite)"))) { applyPreset(LiteQualityPreset::Potato); }
     ImGui::SameLine();
-    if (ImGui::Button("Low (Lite)")) { applyPreset(LiteQualityPreset::Low); }
+    if (ImGui::Button(_TR("Low (Lite)", "Низкий (Lite)"))) { applyPreset(LiteQualityPreset::Low); }
     ImGui::SameLine();
-    if (ImGui::Button("Medium")) { applyPreset(LiteQualityPreset::Medium); }
+    if (ImGui::Button(_TR("Medium", "Средний"))) { applyPreset(LiteQualityPreset::Medium); }
     ImGui::SameLine();
-    if (ImGui::Button("Full")) { applyPreset(LiteQualityPreset::Full); g_isLiteMode=false; }
-    ImGui::Text("%s: %s", _TR("Potato desc", "Potato"), getPresetDescription(LiteQualityPreset::Potato));
-    ImGui::Text("%s: %s", _TR("Low desc", "Low"), getPresetDescription(LiteQualityPreset::Low));
-    ImGui::Text("%s: %s", _TR("Medium desc", "Medium"), getPresetDescription(LiteQualityPreset::Medium));
-    ImGui::Text("%s: %s", _TR("Full desc", "Full"), getPresetDescription(LiteQualityPreset::Full));
+    if (ImGui::Button(_TR("Full", "Полный"))) { applyPreset(LiteQualityPreset::Full); g_isLiteMode = false; }
+    ImGui::TextDisabled("%s", getPresetDescription(g_currentPreset));
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Lite Optimizations for i3-3xxx / HD 4000 / GT 620M", "Оптимизации для i3-3xxx / HD 4000 / GT 620M"));
-    ImGui::BulletText("SSE2 only (no AVX2) — Ivy Bridge compatible");
-    ImGui::BulletText("O1 (not O3) — smaller binary, less heat");
-    ImGui::BulletText("No CUDA — CPU only");
-    ImGui::BulletText("No Vulkan by default — HD 4000 only supports Vulkan 1.0");
-    ImGui::BulletText("Streamlines 8x80 (was 24x300)");
-    ImGui::BulletText("Voxel 24 (was 48) — 8x less memory, LBM OFF, 32 res");
-    ImGui::BulletText("Target 30 FPS, VSync ON, power saving, small window 1024x600");
-    ImGui::BulletText("Auto-detect weak hardware, battery saver, dynamic quality scaling");
-    ImGui::BulletText("Ultra-Lite: Atom/Celeron 2GB — 4x40 streamlines, voxel16, 20 FPS, 800x450, 1 thread");
-    ImGui::Separator();
-    ImGui::Text("%s:", _TR("Lite Settings", "Настройки Lite"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Quality & Power Parameters", "Параметры качества и питания"));
     ImGui::SliderInt(_TR("Streamlines", "Линии тока"), &numStreamlines, 2, 32);
     ImGui::SliderInt(_TR("Steps", "Шаги"), &streamlineSteps, 20, 300);
     ImGui::SliderInt(_TR("Voxel Res", "Воксели"), &voxelResolution, 8, 64);
     ImGui::Checkbox(_TR("Power Saving", "Энергосбережение"), &g_litePowerSaving);
     ImGui::Checkbox(_TR("Battery Saver", "Экономия батареи"), &g_batterySaver);
-    ImGui::Checkbox(_TR("Auto Quality Scaling", "Авто качество по FPS"), &g_autoQualityScaling);
+    ImGui::Checkbox(_TR("Auto Quality Scaling", "Авто-масштабирование по FPS"), &g_autoQualityScaling);
     ImGui::SliderFloat(_TR("Target FPS", "Целевой FPS"), &g_liteTargetFPS, 10.0f, 60.0f, "%.0f");
-    ImGui::SliderFloat(_TR("Max FPS", "Макс FPS"), &maxFPS, 10.0f, 60.0f, "%.0f");
-    if (ImGui::Button(_TR("Apply Lite Defaults", "Применить Lite настройки"))) {
+    ImGui::SliderFloat(_TR("Max FPS", "Макс. FPS"), &maxFPS, 10.0f, 60.0f, "%.0f");
+    if (ImGui::Button(_TR("Apply Lite", "Применить Lite"))) {
         applyLiteDefaults();
     }
     ImGui::SameLine();
@@ -2059,60 +1852,35 @@ if (uiSelectedLeaf == 7 && ImGui::CollapsingHeader(_TR("Lite — Weak Devices i3
         applyUltraLiteDefaults();
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Print System Info", "Инфо о системе"))) {
-        printLiteSystemInfo();
+    if (ImGui::Button(_TR("Auto-Detect", "Авто-определение"))) {
+        detectAndApplyLiteIfNeeded();
     }
-    if (ImGui::Button(_TR("Save Lite Config", "Сохранить Lite конфиг"))) {
+    if (ImGui::Button(_TR("Save Lite Config", "Сохранить конфиг"))) {
         saveLiteConfig("aeros-lite.ini");
     }
     ImGui::SameLine();
-    if (ImGui::Button(_TR("Load Lite Config", "Загрузить Lite конфиг"))) {
+    if (ImGui::Button(_TR("Load Lite Config", "Загрузить конфиг"))) {
         loadLiteConfig("aeros-lite.ini");
     }
-    ImGui::SameLine();
-    if (ImGui::Button(_TR("Auto-Detect Hardware", "Авто-детект железа"))) {
-        detectAndApplyLiteIfNeeded();
-    }
-    ImGui::Separator();
-    if (!isLiteMode()) {
-        ImGui::Text("%s", _TR("Full version — for modern PCs with Vulkan/CUDA", "Полная версия — для современных ПК с Vulkan/CUDA"));
-        ImGui::Text("%s", _TR("For weak devices, download Lite version:", "Для слабых устройств скачайте Lite версию:"));
-        ImGui::BulletText("Aeros-Engine-Setup-Lite-x64-v*.exe");
-        ImGui::BulletText("aeros-engine-lite-linux-*");
-        ImGui::BulletText("build-lite.bat / build-lite.sh");
-        ImGui::BulletText("Potato for Atom/Celeron 2GB: --preset potato");
-    }
-    ImGui::Separator();
-    ImGui::Text("%s:", _TR("Lite vs Full", "Lite vs Full"));
-    ImGui::Text("  Potato: 500 particles, 4x40 streamlines, voxel 16, LBM OFF, 20 FPS, SSE2, ~3-5 MB, <256 MB RAM, 1 thread");
-    ImGui::Text("  Lite: 1500 particles, 8x80 streamlines, voxel 24, LBM OFF, 30 FPS, SSE2, ~5-10 MB, <512 MB RAM");
-    ImGui::Text("  Full: 15000 particles, 24x300 streamlines, voxel 48, LBM ON, 60 FPS, AVX2, ~20-30 MB, 1-2 GB RAM");
 }
 
-if (uiSelectedLeaf == 8 && ImGui::CollapsingHeader(_TR("Renderer — Vulkan + OpenGL", "Рендерер — Vulkan + OpenGL"), ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Text("%s: %s", _TR("Current", "Текущий"), getRendererName());
-    // v1.26.0 — статус Vulkan больше не врёт. Прежняя строка обещала
-    // «Yes — Vulkan 1.3» по одному факту наличия vulkan-1.dll в системе, хотя
-    // рендерер не реализован: выбравший Vulkan получал чёрное окно.
-    ImGui::Text("%s: %s", _TR("Vulkan Available", "Vulkan доступен"),
-                isVulkanAvailable() ? "Yes" : _TR("No — OpenGL", "Нет — OpenGL"));
-    ImGui::Text("%s: %s", _TR("Vulkan loader", "Загрузчик Vulkan"),
-                vulkanLoaderPresent() ? _TR("found in system", "найден в системе")
-                                      : _TR("not found", "не найден"));
-    ImGui::Text("Vulkan: %s", getVulkanVersionString().c_str());
+if (uiSelectedLeaf == 8 && ImGui::CollapsingHeader(_TR("Graphics Backend (OpenGL / Vulkan)", "Графический бэкенд (OpenGL / Vulkan)"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Text("%s: %s", _TR("Active", "Активный"), getRendererName());
+    const bool vkReady = isVulkanAvailable();
+    ImGui::Text("%s: %s (%s)", _TR("Vulkan", "Vulkan"),
+                vkReady ? _TR("Available", "Доступен") : _TR("Unavailable", "Недоступен"),
+                vulkanLoaderPresent() ? _TR("loader found", "загрузчик найден")
+                                      : _TR("loader missing", "загрузчик не найден"));
+    ImGui::TextDisabled("Vulkan API: %s", getVulkanVersionString().c_str());
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Select Renderer (requires restart)", "Выберите рендерер (требует перезапуск)"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Select Backend (restart required)", "Выбор бэкенда (требуется перезапуск)"));
     if (ImGui::Button(_TR("Auto (OpenGL)", "Авто (OpenGL)"))) {
         saveRendererSetting("auto");
         ImGui::OpenPopup("RestartPopup");
     }
     ImGui::SameLine();
-    // v1.33.0 — Vulkan-рендерер реализован: кнопка включает его (после
-    // перезапуска). Если Vulkan недоступен, кнопка неактивна, а во всплывающей
-    // подсказке — точная причина (загрузчик, устройство или вывод в окно).
-    const bool vkReady = isVulkanAvailable();
     ImGui::BeginDisabled(!vkReady);
-    if (ImGui::Button(_TR("Vulkan (full renderer)", "Vulkan (полный рендерер)"))) {
+    if (ImGui::Button("Vulkan")) {
         saveRendererSetting("vulkan");
         ImGui::OpenPopup("RestartPopup");
     }
@@ -2121,50 +1889,31 @@ if (uiSelectedLeaf == 8 && ImGui::CollapsingHeader(_TR("Renderer — Vulkan + Op
         ImGui::SetTooltip("%s", getVulkanDecisionReason().c_str());
     }
     ImGui::SameLine();
-    if (ImGui::Button("OpenGL 3.3+")) {
+    if (ImGui::Button("OpenGL 3.3")) {
         saveRendererSetting("opengl");
         ImGui::OpenPopup("RestartPopup");
     }
-    // Кнопка «почему недоступен» нужна именно тогда, когда выбрать Vulkan нельзя:
-    // иначе текст причины (единственное место, где сказано, чего не хватило —
-    // загрузчика, устройства или поддержки вывода в окно) было бы не увидеть.
     if (!vkReady) {
         ImGui::SameLine();
-        if (ImGui::Button(_TR("Why is Vulkan unavailable?", "Почему Vulkan недоступен?")))
+        if (ImGui::Button(_TR("Details…", "Подробнее…")))
             ImGui::OpenPopup("VulkanNotImpl");
     }
     if (ImGui::BeginPopup("VulkanNotImpl")) {
-        ImGui::TextWrapped("%s", _TR("Vulkan is not available on this machine:",
-                                     "Vulkan недоступен на этой машине:"));
+        ImGui::TextWrapped("%s", _TR("Vulkan is unavailable in this environment:",
+                                     "Vulkan недоступен в этой среде:"));
         ImGui::TextWrapped("%s", getVulkanDecisionReason().c_str());
         if (ImGui::Button(_TR("Close", "Закрыть"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("RestartPopup")) {
-        ImGui::Text("%s", _TR("Renderer will change after restart", "Рендерер изменится после перезапуска"));
-        ImGui::Text("%s: %s", _TR("Run with", "Запуск с"), "--vulkan or --opengl");
+        ImGui::Text("%s", _TR("Backend preference saved. Restart to apply.", "Выбор сохранён. Перезапустите приложение для применения."));
+        ImGui::TextDisabled("%s: --vulkan / --opengl", _TR("CLI flags", "Ключи запуска"));
         if (ImGui::Button("OK")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Renderer status", "Состояние рендереров"));
-    ImGui::BulletText("%s", _TR("OpenGL 3.3 core — working renderer, used by default",
-                                "OpenGL 3.3 core — рабочий рендерер, используется по умолчанию"));
-    ImGui::BulletText("%s", _TR("Vulkan 1.0+ — full renderer: scene, particles, lines and the whole interface",
-                                "Vulkan 1.0+ — полноценный рендерер: сцена, частицы, линии и весь интерфейс"));
-    ImGui::BulletText("%s", _TR("Vulkan mode: FSR, frame generation and screenshots stay OpenGL-only",
-                                "В режиме Vulkan: FSR, генерация кадров и скриншоты доступны только в OpenGL"));
-    // Трассировки лучей в движке нет — так и написано, чтобы список возможностей
-    // не обещал того, чего нет ни в OpenGL, ни в Vulkan-ветке.
-    ImGui::BulletText("%s", _TR("Ray tracing: not implemented (planned)", "Трассировка лучей: не реализована (в планах)"));
-    ImGui::BulletText("%s", _TR("Works on Windows and Linux", "Работает на Windows и Linux"));
-    ImGui::Separator();
-    ImGui::Text("%s: %s", _TR("Linux Port", "Порт на Linux"), _TR("Fully supported", "Полностью поддерживается"));
-    ImGui::BulletText("build-linux.sh --deps — install deps");
-    ImGui::BulletText("build-linux.sh all — build");
-    ImGui::BulletText("installer/install-linux.sh --deps --all — full install");
-    ImGui::BulletText("Vulkan: sudo apt install libvulkan-dev");
-    ImGui::BulletText("File dialog: zenity/kdialog or console fallback");
+    ImGui::TextDisabled("%s", _TR("Note: FSR upscaling and frame generation are OpenGL-only.",
+                                  "Примечание: FSR и генерация кадров работают только в режиме OpenGL."));
 }
 
 if (uiSelectedLeaf == 9 && ImGui::CollapsingHeader(_TR("Flow", "Поток"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2254,14 +2003,26 @@ if (uiSelectedLeaf == 10 && ImGui::CollapsingHeader(_TR("Atmosphere (ISA)", "А�
     float mach = (speedOfSound > 1e-3f) ? flowSpeed / speedOfSound : 0.0f;
     ImGui::Text("Mach: %.3f %s", mach, mach>0.8f?_TR("(compressible!)","(сжимаемый!)"):mach>0.3f?_TR("(subsonic)","(дозвуковой)"):_TR("(incompressible)","(несжимаемый)"));
     if (ImGui::TreeNode(_TR("Density Table", "Таблица плотности"))) {
-        ImGui::Text(" Alt (m) | rho (kg/m3) | P (hPa) | T (C) | a (m/s)");
-        ImGui::Separator();
-        int alts[] = {0, 1000, 2000, 3000, 5000, 8000, 10000, 12000, 15000, 20000};
-        for (int h : alts) {
-            AtmosphereParams atm = calculateAtmosphere((float)h);
-            ImGui::Text("%7d | %8.4f | %7.1f | %6.1f | %5.0f %s",
-                h, atm.density, atm.pressure/100.0f, atm.temperature-273.15f, atm.speedOfSound,
-                (fabsf((float)h - altitude) < 10.0f) ? "<--" : "");
+        if (ImGui::BeginTable("##isaTable", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+            ImGui::TableSetupColumn("Alt (m)");
+            ImGui::TableSetupColumn("rho (kg/m3)");
+            ImGui::TableSetupColumn("P (hPa)");
+            ImGui::TableSetupColumn("T (C)");
+            ImGui::TableSetupColumn("a (m/s)");
+            ImGui::TableHeadersRow();
+            const int alts[] = {0, 1000, 2000, 3000, 5000, 8000, 10000, 12000, 15000, 20000};
+            for (int h : alts) {
+                AtmosphereParams atm = calculateAtmosphere((float)h);
+                const bool cur = (fabsf((float)h - altitude) < 10.0f);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                if (cur) ImGui::TextColored(pal.accent, "%d *", h); else ImGui::Text("%d", h);
+                ImGui::TableNextColumn(); ImGui::Text("%.4f", atm.density);
+                ImGui::TableNextColumn(); ImGui::Text("%.1f", atm.pressure / 100.0f);
+                ImGui::TableNextColumn(); ImGui::Text("%.1f", atm.temperature - 273.15f);
+                ImGui::TableNextColumn(); ImGui::Text("%.0f", atm.speedOfSound);
+            }
+            ImGui::EndTable();
         }
         ImGui::TreePop();
     }
@@ -2269,12 +2030,7 @@ if (uiSelectedLeaf == 10 && ImGui::CollapsingHeader(_TR("Atmosphere (ISA)", "А�
     ImGui::Text("%s q: %.1f Pa | q*RefArea: %.1f N", _TR("Dynamic Pressure", "Динамическое давление"), q, q*aeroRefArea);
 }
 
-// ===== v1.32.0 — настройки: реестр, профили, сброс =====
-// Все переменные интерфейса собраны в один реестр (settings_store.h), поэтому
-// сохраняется и сбрасывается всё сразу, а не 28 ключей из сотни.
-if (uiSelectedLeaf == 22 && ImGui::CollapsingHeader(_TR("Settings & profiles v1.32.0",
-                                                       "Настройки и профили v1.32.0"),
-                                                    ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 22 && ImGui::CollapsingHeader(_TR("Settings & Profiles", "Настройки и профили"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Text("%s: %d", _TR("Keys in the settings registry", "Ключей в реестре настроек"),
                 settingsCount());
     ImGui::Checkbox(_TR("Save settings on exit", "Сохранять настройки при выходе"), &aeroSaveSettings);
@@ -2376,7 +2132,7 @@ if (uiSelectedLeaf == 26 && ImGui::CollapsingHeader(_TR("User Menu & Presets (Lu
     }
 }
 
-if (uiSelectedLeaf == 12 && ImGui::CollapsingHeader(_TR("Streamlines v1.19.0", "Линии тока v1.19.0"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 12 && ImGui::CollapsingHeader(_TR("Streamlines", "Линии тока"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Checkbox(_TR("Show Streamlines", "Показывать линии тока"), &showStreamlines);
     ImGui::SliderInt(_TR("Count##sl", "Количество##sl"), &numStreamlines, 4, 500);
     ImGui::SliderInt(_TR("Steps", "Шагов"), &streamlineSteps, 20, 1500);
@@ -2384,7 +2140,7 @@ if (uiSelectedLeaf == 12 && ImGui::CollapsingHeader(_TR("Streamlines v1.19.0", "
     ImGui::SliderFloat(_TR("Line Width", "Толщина линии"), &streamlineWidth, 1.0f, 5.0f);
     ImGui::SliderFloat(_TR("Alpha", "Прозрачность"), &streamlineAlpha, 0.1f, 1.0f);
     ImGui::Checkbox(_TR("Color by Velocity", "Окраска по скорости"), &aeroColorStreamlinesByVelocity);
-    ImGui::Checkbox(_TR("Surface Seeding (NEW)", "Старт с поверхности (НОВОЕ)"), &aeroSurfaceStreamlines);
+    ImGui::Checkbox(_TR("Surface Seeding", "Старт с поверхности"), &aeroSurfaceStreamlines);
     if (ImGui::Button(_TR("Rebuild Streamlines", "Перестроить линии тока"))) computeStreamlines();
     ImGui::SameLine(); if (ImGui::Button("16")) { numStreamlines=16; computeStreamlines(); }
     ImGui::SameLine(); if (ImGui::Button("48")) { numStreamlines=48; computeStreamlines(); }
@@ -2545,7 +2301,7 @@ if (uiSelectedLeaf == 25 && ImGui::CollapsingHeader(_TR("Field Slice (|V| / p / 
     }
 }
 
-if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces v1.19.0 Realistic+", "Давление и Силы v1.19.0 Реалистично+"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces", "Давление и силы"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Checkbox(_TR("Show Pressure Colors", "Показывать давление"), &showPressure);
     ImGui::Checkbox(_TR("Show Lift/Drag Vectors", "Показывать векторы Под/Сопр"), &showLiftDrag);
     ImGui::Checkbox(_TR("Show Color Legend", "Показывать легенду"), &showColorLegend);
@@ -2693,17 +2449,63 @@ if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces v1.19
     }
 }
 
-if (uiSelectedLeaf == 14 && ImGui::CollapsingHeader(_TR("Voxel Collision v1.19.0", "Воксельная коллизия v1.19.0"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 14 && ImGui::CollapsingHeader(_TR("Voxel Grid & Collision", "Воксельная сетка и коллизия"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Checkbox(_TR("Enable Voxel Collision", "Включить воксельную коллизию"), &useVoxelCollision);
     ImGui::SliderInt(_TR("Voxel Resolution", "Разрешение вокселей"), &voxelResolution, 16, 128);
+    if (!g_vertices.empty()) {
+        const glm::vec3 modelSize = maxBB - minBB;
+        const int presets[3] = {24, 48, 96};
+        const char* labelRu[3] = {"Грубо (24)", "Средне (48)", "Точно (96)"};
+        const char* labelEn[3] = {"Coarse (24)", "Medium (48)", "Fine (96)"};
+        for (int i = 0; i < 3; ++i) {
+            if (i) ImGui::SameLine();
+            if (ImGui::SmallButton(currentLanguage == Language::Russian ? labelRu[i] : labelEn[i])) {
+                voxelResolution = presets[i];
+                if (reloadActiveModel()) caeSyncGeometry();
+            }
+        }
+        const VoxelPlan plan = voxelPlan(modelSize, voxelResolution, membudget::budgetBytes());
+        const double estSec = voxelizeEstimateMs(modelVertexCount / 3, plan.cells) / 1000.0;
+        ImGui::TextDisabled(_TR("Plan: %dx%dx%d  ·  ~%s RAM  ·  ~%.2f s",
+                                "План: %dx%dx%d  ·  ~%s ОЗУ  ·  ~%.2f с"),
+                            plan.nx, plan.ny, plan.nz,
+                            membudget::formatBytes(plan.bytes).c_str(), estSec);
+        if (g_voxelLastMs > 0.0)
+            ImGui::TextDisabled(_TR("Last voxelization: %.0f ms", "Последняя вокселизация: %.0f мс"), g_voxelLastMs);
+    }
     if (ImGui::Button(_TR("Rebuild Voxel Grid", "Перестроить воксели"))) {
         buildVoxelGrid(g_vertices, voxelResolution);
         if (lbmParams.enabled) { shutdownLBM(); initLBM(); }
     }
-    ImGui::Text("%s: %dx%dx%d = %d %s | %.1f ms", _TR("Voxel", "Воксель"), g_voxNx, g_voxNy, g_voxNz, g_voxNx*g_voxNy*g_voxNz, _TR("cells", "ячеек"), perfVoxelMs);
+    ImGui::Text("%s: %dx%dx%d (%lld %s) | %.1f ms",
+                _TR("Grid", "Сетка"), g_voxNx, g_voxNy, g_voxNz, g_voxelSolidCells,
+                _TR("solid", "твёрдых"), perfVoxelMs);
+    if (lbmInitialized)
+        ImGui::TextDisabled("%s: %dx%dx%d", _TR("Solver domain", "Домен расчёта"), lbmNx, lbmNy, lbmNz);
 }
 
-if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Display v1.19.0", "Отображение v1.19.0"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Model & Display", "Модель и отображение"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!g_vertices.empty()) {
+        static const char* kUnitNamesRu[] = {"мм", "см", "м"};
+        static const char* kUnitNamesEn[] = {"mm", "cm", "m"};
+        const char* const* unitNames = (currentLanguage == Language::Russian) ? kUnitNamesRu : kUnitNamesEn;
+        int units = aeroModelUnits;
+        ImGui::SetNextItemWidth(120.0f * uiFontScale);
+        if (ImGui::Combo(_TR("Model units", "Единицы модели"), &units, unitNames, 3)) {
+            if (units != aeroModelUnits) {
+                aeroModelUnits = units;
+                debugLogAction("модель", "единицы модели: %s", unitNames[units]);
+                if (dropfiles::classify(aeroModelPath) == dropfiles::Kind::Model) {
+                    if (loadModel(aeroModelPath)) caeSyncGeometry();
+                }
+            }
+        }
+        const glm::vec3 modelSize = maxBB - minBB;
+        ImGui::TextDisabled(_TR("Bounds: %.3f × %.3f × %.3f m (%d verts)",
+                                "Габариты: %.3f × %.3f × %.3f м (%d вершин)"),
+                            modelSize.x, modelSize.y, modelSize.z, modelVertexCount);
+        ImGui::Separator();
+    }
     ImGui::Checkbox(_TR("Show Model", "Показывать модель"), &showModel);
     ImGui::Checkbox(_TR("Show Obstacle", "Показывать препятствие"), &showObstacle);
     if (showObstacle) {
@@ -2794,18 +2596,18 @@ if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Display v1.19.0", "От
         _TR("Controls", "Управление"));
 }
 
-if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann v1.19.0 Ultra+", "LBM - Решеточный Больцман v1.19.0 Ультра+"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM Solver (D3Q19)", "Решатель LBM (D3Q19)"), ImGuiTreeNodeFlags_DefaultOpen)) {
     const bool prevLbmUiOn = lbmParams.enabled;
-    ImGui::Checkbox(_TR("Enable LBM (High-Accuracy Physics)", "Включить LBM (Точная физика)"), &lbmParams.enabled);
+    ImGui::Checkbox(_TR("Enable LBM Solver", "Включить решатель LBM"), &lbmParams.enabled);
     if (lbmParams.enabled && !prevLbmUiOn && !g_vertices.empty()) {
         lbmActivateWithPrecompute(8);
         if (showStreamlines) computeStreamlines();
         updateVertexColors();
     }
     if (lbmParams.enabled) {
-        ImGui::TextColored(ImVec4(0.2f,1,0.8f,1), "%s", _TR("LBM Active — Navier-Stokes, realistic as photos", "LBM Активен — Навье-Стокс, реалистично как на фото"));
+        ImGui::TextColored(pal.okCol, "%s", _TR("Active — D3Q19 Navier-Stokes", "Активен — Навье-Стокс D3Q19"));
     } else {
-        ImGui::TextColored(ImVec4(1,0.8f,0.2f,1), "%s", _TR("Using potential flow + wake (legacy)", "Используется потенциальный поток + след (старый)"));
+        ImGui::TextColored(pal.textMuted, "%s", _TR("Inactive — Potential flow", "Неактивен — потенциальный поток"));
     }
     if (physClock.fixed) {
         // v1.29.0 — при фиксированном такте число шагов решётки задаёт тактовый
@@ -2861,7 +2663,7 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
         ImGui::TextDisabled("[%s]", lbmIsAsyncWorkerRunning() ? _TR("Async", "Фоновый") : _TR("Sync", "Синхр."));
     }
     ImGui::Separator();
-    ImGui::Text("%s:", _TR("Flagship Physics Operators (v1.39.0 C++17)", "Флагманские операторы физики (v1.39.0 C++17)"));
+    ImGui::TextColored(pal.textMuted, "%s", _TR("Numerical Scheme & Boundaries", "Численная схема и ГУ"));
     {
         const char* colItems[] = {
             "BGK (SRT)",
@@ -2892,18 +2694,20 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
         }
         ImGui::Checkbox(_TR("Curved Wall BFL (2nd-order SDF)", "Криволинейная стенка BFL (2-й порядок SDF)"),
                         &lbmParams.useCurvedBoundary);
-        ImGui::Checkbox(_TR("Flagship Boundaries (NonEq + Sponge + Free-Slip)",
-                            "Флагманские ГУ (NonEq + губка + скольжение)"),
+        ImGui::Checkbox(_TR("Wall Model (Werner-Wengle Re>1e4)", "Пристеночная модель (Werner-Wengle Re>1e4)"),
+                        &lbmParams.useWallModel);
+        ImGui::Checkbox(_TR("Non-Eq BCs + Sponge + Free-Slip",
+                            "Неравновесные ГУ + губка + скольжение"),
                         &lbmParams.useFlagshipBoundaries);
         if (lbmParams.useFlagshipBoundaries) {
             ImGui::SliderInt(_TR("Sponge Layers", "Слоёв губки"), &lbmParams.spongeLayers, 0, 20);
             ImGui::SliderFloat(_TR("Sponge Strength", "Сила губки"), &lbmParams.spongeStrength, 0.0f, 1.5f, "%.2f");
         }
-        if (ImGui::Button(_TR("Apply Flagship Preset (MRT + WALE + BFL)",
-                              "Применить флагманский пресет (MRT + WALE + BFL)"))) {
+        if (ImGui::Button(_TR("Apply High-Accuracy Preset (MRT + WALE + BFL)",
+                              "Пресет высокой точности (MRT + WALE + BFL)"))) {
             lbmApplyFlagshipPreset();
             if (lbmInitialized) resetLBM();
-            debugLogAction("LBM", "применён флагманский пресет MRT+WALE+BFL");
+            debugLogAction("LBM", "применён пресет MRT+WALE+BFL");
         }
     }
     ImGui::Checkbox(_TR("Convective Outlet", "Конвективный выход"), &lbmParams.useConvectiveOutlet);
@@ -2950,6 +2754,14 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
         if (!gpuReady) ImGui::BeginDisabled(true);
         if (ImGui::Checkbox(_TR("Use CUDA GPU (LBM D3Q19)", "Использовать CUDA GPU (LBM D3Q19)"), &lbmParams.useGPU)) {
             if (lbmInitialized) resetLBM();
+        }
+        if (gpuReady && lbmParams.useGPU) {
+            ImGui::Indent(12.0f);
+            if (ImGui::Checkbox(_TR("GPU FP16 Storage (2x VRAM/BW)", "Хранение GPU FP16 (2x память)"), &lbmParams.useGpuFp16)) {
+                if (lbmInitialized) resetLBM();
+            }
+            ImGui::Checkbox(_TR("GPU+CPU Async DMA Stream", "Асинхронный DMA-поток GPU+CPU"), &lbmParams.useGpuAsyncCopy);
+            ImGui::Unindent(12.0f);
         }
         if (!gpuReady) {
             ImGui::EndDisabled();
@@ -3017,15 +2829,6 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM - Lattice Boltzmann
     // TKE она БОЛЬШЕ НЕ ТРОГАЕТ — её даёт модель Смагоринского в шаге соударений
     // (м2/с2), а прежняя надпись вводила в заблуждение.
     ImGui::SameLine(); if (ImGui::Button(_TR("Compute Vort/Q/Strain", "Вычислить вихрь/Q/деформацию"))) { computeLBMVorticityAndQ(); }
-    ImGui::Separator();
-    ImGui::Text("%s v1.19.0:", _TR("Realistic features", "Реалистичные фичи"));
-    ImGui::BulletText("%s", _TR("Operators: BGK / TRT / d'Humieres MRT / Regularized + Smagorinsky / WALE SGS",
-                                "Операторы: BGK / TRT / MRT д'Юмьера / Регуляризованный + Smagorinsky / WALE"));
-    ImGui::BulletText("%s", _TR("Boundaries: Curved BFL (SDF), NonEq Inlet/Outlet + Sponge Layer, Free-Slip Side",
-                                "Границы: криволинейные BFL (SDF), NonEq вход/выход + губка, свободное скольжение"));
-    ImGui::BulletText("%s", _TR("Mach + Helicity + Total Pressure", "Мах + Спиральность + Полное давление"));
-    ImGui::BulletText("%s", _TR("Adaptive stepping + stability checks", "Адаптивные шаги + проверки стабильности"));
-    ImGui::BulletText("%s", _TR("Rainbow/Viridis/Parula/CoolWarm + EN/RU", "Радуга/Viridis/Parula/CoolWarm + EN/RU"));
 
     ImGui::Separator();
     if (ImGui::CollapsingHeader(_TR("Alpha Polar Sweep (Cl / Cd vs Alpha)", "Авто-поляра (Cl / Cd от угла атаки)"))) {
@@ -3115,7 +2918,7 @@ if (uiSelectedLeaf == 21 && ImGui::CollapsingHeader(_TR("Physics rate & fixed ti
         physClock.reset();
         debugLogAction("такт физики", "%s", physClock.fixed
             ? "фиксированный (частота не зависит от кадров)"
-            : "покадровый (как до v1.29.0: частота физики = частоте кадров)");
+            : "покадровый (частота физики = частоте кадров)");
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", physClock.fixed ? _TR("on", "вкл") : _TR("off", "выкл"));
@@ -3264,7 +3067,7 @@ if (uiSelectedLeaf == 21 && ImGui::CollapsingHeader(_TR("Physics rate & fixed ti
         "планировать шаги решётки, но не сделать сам шаг решётки короче. Короче шаг — только мельче сетка."));
 }
 
-if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute & Export v1.19.0", "Вычисления и Экспорт v1.19.0"))) {
+if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute Backend & Export", "Вычисления и экспорт"), ImGuiTreeNodeFlags_DefaultOpen)) {
     // v1.25.0 — выбор бэкенда пишется в журнал действий, а причина недоступности
     // CUDA показывается прямо здесь: раньше пользователь просто не понимал,
     // почему переключение на CUDA ничего не меняет.
@@ -3356,23 +3159,23 @@ if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute & Export v1.19.
         _TR("Shortcuts", "Горячие клавиши"));
 }
 
-if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra (Physics+Code+LBM+Opt+Realistic+New+Lang)", "Режим тестов v1.19.0 Ультра (Физика+Код+LBM+Опт+Реалистичность+Новое+Язык)"), ImGuiTreeNodeFlags_DefaultOpen)) {
+if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test", "Диагностика и самопроверка"), ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::Checkbox(_TR("Enable Test Mode", "Включить тесты"), &testModeEnabled);
     ImGui::Checkbox(_TR("Continuous Validation", "Непрерывная проверка"), &testContinuous);
     int realisticPassed = 0, realisticFailed = 0;
     for (auto& r : lastTestResults) if (r.category=="Realistic") { if (r.passed) realisticPassed++; else realisticFailed++; }
     int optPassed = 0, optFailed = 0;
     for (auto& r : lastTestResults) if (r.category=="Optimization") { if (r.passed) optPassed++; else optFailed++; }
-    ImGui::Text("%s: %d %s, %d %s | LBM: %d/%d | Realistic: %d/%d",
+    ImGui::Text("%s: %d %s, %d %s | LBM: %d/%d | Vis: %d/%d",
         _TR("Total", "Всего"), testsPassed, _TR("passed", "пройдено"), testsFailed, _TR("failed", "провалено"),
         lbmTestsPassed, lbmTestsPassed+lbmTestsFailed, realisticPassed, realisticPassed+realisticFailed);
     ImGui::Text("  Physics: %d | Code: %d/%d | Opt: %d/%d", testsPassed - codeTestsPassed - lbmTestsPassed - optPassed - realisticPassed, codeTestsPassed, codeTestsPassed+codeTestsFailed, optPassed, optPassed+optFailed);
     if (codeTestsFailed > 0) ImGui::Text("  Code failed: %d", codeTestsFailed);
     ImGui::Text("%s: %.1f ms", _TR("Last run", "Последний запуск"), lastTestTimeMs);
-    if (lastGLError != 0) ImGui::TextColored(ImVec4(1,0.3f,0.1f,1), "GL Error: %s", lastGLErrorStr.c_str());
-    if (testsFailed > 0) ImGui::TextColored(ImVec4(1,0.2f,0.2f,1), "!!! %s: Phys=%d Code=%d LBM=%d Real=%d !!!",
-        _TR("ERRORS", "ОШИБКИ"), testsFailed - codeTestsFailed - lbmTestsFailed - realisticFailed - optFailed, codeTestsFailed, lbmTestsFailed, realisticFailed);
-    else if (testsPassed > 0) ImGui::TextColored(ImVec4(0.2f,1,0.2f,1), "%s", _TR("All tests passed — physics, code, LBM, opt, realistic, lang OK", "Все тесты пройдены — физика, код, LBM, оптимизация, реалистичность, язык ОК"));
+    if (lastGLError != 0) ImGui::TextColored(pal.errCol, "GL Error: %s", lastGLErrorStr.c_str());
+    if (testsFailed > 0) ImGui::TextColored(pal.errCol, "%s: Phys=%d Code=%d LBM=%d Vis=%d",
+        _TR("FAILED", "ОШИБКИ"), testsFailed - codeTestsFailed - lbmTestsFailed - realisticFailed - optFailed, codeTestsFailed, lbmTestsFailed, realisticFailed);
+    else if (testsPassed > 0) ImGui::TextColored(pal.okCol, "%s", _TR("All checks passed", "Все проверки пройдены"));
 
     if (ImGui::Button(_TR("Run All Tests", "Запустить все тесты"))) {
         debugLogAction("кнопка", "запуск всех тестов");
@@ -3382,7 +3185,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
     ImGui::SameLine(); if (ImGui::Button(_TR("Physics Only", "Только физика"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; codeTestsPassed=0; codeTestsFailed=0; runPhysicsTests(); }
     ImGui::SameLine(); if (ImGui::Button(_TR("Code Only", "Только код"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; codeTestsPassed=0; codeTestsFailed=0; runCodeTests(); }
     if (ImGui::Button(_TR("LBM Only", "Только LBM"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; runLBMTests(); }
-    ImGui::SameLine(); if (ImGui::Button(_TR("Realistic Only", "Только реалистичность"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; runRealisticTests(); }
+    ImGui::SameLine(); if (ImGui::Button(_TR("Vis Only", "Только визуализация"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; runRealisticTests(); }
     ImGui::SameLine(); if (ImGui::Button(_TR("Opt Only", "Только оптимизация"))) { lastTestResults.clear(); testLog.clear(); testsPassed=0; testsFailed=0; runOptimizationTests(); }
     if (ImGui::Button(_TR("Clear Log", "Очистить лог"))) {
         testLog.clear(); lastTestResults.clear(); testsPassed=0; testsFailed=0; codeTestsPassed=0; codeTestsFailed=0; lbmTestsPassed=0; lbmTestsFailed=0; lastGLError=0; lastGLErrorStr.clear();
@@ -3397,7 +3200,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
                 std::string title = std::string(_TR(labelEn, labelRu)) + " (" + std::to_string(pass) + "/" + std::to_string(pass+fail) + ")";
                 if (ImGui::TreeNode(title.c_str())) {
                     for (auto& r : lastTestResults) if (r.category==catName) {
-                        ImVec4 col = r.passed ? ImVec4(0.2f,1,0.2f,1) : ImVec4(1,0.2f,0.2f,1);
+                        ImVec4 col = r.passed ? pal.okCol : pal.errCol;
                         ImGui::TextColored(col, "%s: %s", r.name.c_str(), r.passed ? _TR("PASS","ПРОЙДЕН") : _TR("FAIL","ПРОВАЛ"));
                         if (!r.message.empty() && r.message != "OK" && r.message != "FAILED") {
                             ImGui::SameLine(); ImGui::Text(" - %s", r.message.c_str());
@@ -3411,7 +3214,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
         drawCat("Code", "Code Tests", "Тесты Кода");
         drawCat("LBM", "LBM Tests", "Тесты LBM");
         drawCat("Optimization", "Optimization", "Оптимизация");
-        drawCat("Realistic", "Realistic Aero", "Реалистичная Аэро");
+        drawCat("Realistic", "Aerodynamic Vis", "Аэродинамика");
     }
 
     if (!testLog.empty()) {
@@ -3429,14 +3232,14 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
     if (!std::isfinite(liftMagnitude) || !std::isfinite(dragMagnitude)) hasNaN = true;
     if (!std::isfinite(deltaTime) || !std::isfinite(maxDim)) hasNaN = true;
     if (!std::isfinite(aeroRefArea)) hasNaN = true;
-    if (hasNaN) ImGui::TextColored(ImVec4(1,0,0,1), "%s", _TR("NaN/Inf detected in globals!", "Обнаружен NaN/Inf в глобальных!"));
-    else ImGui::TextColored(ImVec4(0,1,0,1), "%s", _TR("No NaN in globals", "Нет NaN в глобальных"));
+    if (hasNaN) ImGui::TextColored(pal.errCol, "%s", _TR("NaN/Inf detected in globals!", "Обнаружен NaN/Inf в глобальных!"));
+    else ImGui::TextColored(pal.okCol, "%s", _TR("No NaN in globals", "Нет NaN в глобальных"));
 
     bool bufOk = true;
     if (!g_distanceField.empty() && (int)g_distanceField.size() != g_voxNx*g_voxNy*g_voxNz) bufOk = false;
     if (g_vertices.size() != g_normals.size()) bufOk = false;
-    if (!bufOk) ImGui::TextColored(ImVec4(1,0.3f,0,1), "%s", _TR("Buffer integrity issue!", "Проблема с буферами!"));
-    else ImGui::TextColored(ImVec4(0,1,0,1), "%s", _TR("Buffers OK", "Буферы ОК"));
+    if (!bufOk) ImGui::TextColored(pal.errCol, "%s", _TR("Buffer integrity issue!", "Проблема с буферами!"));
+    else ImGui::TextColored(pal.okCol, "%s", _TR("Buffers OK", "Буферы ОК"));
 
     float vinf = sqrtf(flowParams.vx*flowParams.vx + flowParams.vy*flowParams.vy + flowParams.vz*flowParams.vz);
     ImGui::Text("Vinf: %.3f m/s (%.1f km/h) | dt=%.4f | Re=%.0f", vinf, vinf*3.6f, deltaTime, aeroReNumber);
@@ -3480,7 +3283,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
         ImGui::SliderInt(_TR("Metrics Every N Steps", "Сэмпл сил каждые N шагов"), &cfg.metricsEvery, 1, 50);
         ImGui::SliderInt(_TR("3D Snapshot Every N Steps", "3D-снимок каждые N шагов"), &cfg.snapshotEvery, 5, 250);
         ImGui::SliderInt(_TR("Snapshot Grid Res", "Разрешение снимка"), &cfg.snapshotRes, 8, 32);
-        ImGui::Checkbox(_TR("Apply Flagship Preset (MRT+WALE+BFL)", "Флагманский пресет (MRT+WALE+BFL)"), &cfg.flagshipMode);
+        ImGui::Checkbox(_TR("High-Accuracy Preset (MRT+WALE+BFL)", "Пресет точности (MRT+WALE+BFL)"), &cfg.flagshipMode);
         ImGui::Checkbox(_TR("Reset Solver Before Run", "Сбросить решатель перед стартом"), &cfg.resetBeforeRun);
         ImGui::Checkbox(_TR("Auto-Analyze & Export (.md/.csv/.json)", "Автоанализ и экспорт (.md/.csv/.json)"), &cfg.autoExport);
         ImGui::EndDisabled();
@@ -3676,7 +3479,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Test Mode v1.19.0 Ultra
         }
     }
 
-    if (uiSelectedLeaf == 20 && ImGui::CollapsingHeader(_TR("Debug & Journal v1.25.0", "Отладка и журнал v1.25.0"))) {
+    if (uiSelectedLeaf == 20 && ImGui::CollapsingHeader(_TR("Debug Journal", "Журнал отладки"), ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Text("%s", _TR("F9 — debug mode on/off, F10 — save report",
                               "F9 — включить/выключить отладку, F10 — сохранить отчёт"));
 
@@ -3794,13 +3597,14 @@ if (L.bottom.valid()) {
                     int maxLines = (int)((avail.y - 24.0f) / 16.0f);
                     if (maxLines > nRec) maxLines = nRec;
                     if (maxLines > 80) maxLines = 80;
+                    const aeroui::ThemePalette& palB = aeroui::themePalette(uiSt.theme);
                     for (int k = maxLines - 1; k >= 0; --k) {
                         std::string line = debugLogRecent(k);
-                        ImVec4 col = ImVec4(0.82f, 0.84f, 0.86f, 1.0f);
-                        if (line.find("[ERROR]") != std::string::npos)      col = ImVec4(1.00f, 0.35f, 0.25f, 1.0f);
-                        else if (line.find("[WARN ") != std::string::npos)  col = ImVec4(1.00f, 0.75f, 0.25f, 1.0f);
-                        else if (line.find("[ACTION]") != std::string::npos)col = ImVec4(0.55f, 0.85f, 1.00f, 1.0f);
-                        else if (line.find("[PHYS") != std::string::npos)   col = ImVec4(0.65f, 0.90f, 0.70f, 1.0f);
+                        ImVec4 col = palB.textPrimary;
+                        if (line.find("[ERROR]") != std::string::npos)      col = palB.errCol;
+                        else if (line.find("[WARN ") != std::string::npos)  col = palB.warnCol;
+                        else if (line.find("[ACTION]") != std::string::npos)col = palB.accent;
+                        else if (line.find("[PHYS") != std::string::npos)   col = palB.okCol;
                         ImGui::TextColored(col, "%s", line.c_str());
                     }
                     if (nRec == 0)
@@ -3851,12 +3655,13 @@ if (L.bottom.valid()) {
                     ImGui::Separator();
                     int shown = debugLogRecentCount();
                     if (shown > 40) shown = 40;
+                    const aeroui::ThemePalette& palJ = aeroui::themePalette(uiSt.theme);
                     for (int i = shown - 1; i >= 0; --i) {
                         std::string line = debugLogRecent(i);
-                        ImVec4 col = ImVec4(0.85f, 0.85f, 0.85f, 1.0f);
-                        if (line.find("[ERROR]") != std::string::npos) col = ImVec4(1.0f, 0.35f, 0.25f, 1.0f);
-                        else if (line.find("[WARN ") != std::string::npos) col = ImVec4(1.0f, 0.75f, 0.25f, 1.0f);
-                        else if (line.find("[ACTION]") != std::string::npos) col = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
+                        ImVec4 col = palJ.textPrimary;
+                        if (line.find("[ERROR]") != std::string::npos) col = palJ.errCol;
+                        else if (line.find("[WARN ") != std::string::npos) col = palJ.warnCol;
+                        else if (line.find("[ACTION]") != std::string::npos) col = palJ.accent;
                         ImGui::TextColored(col, "%s", line.c_str());
                     }
                     if (shown == 0) ImGui::TextDisabled("%s", _TR("Journal is empty", "Журнал пуст"));
@@ -3875,9 +3680,9 @@ if (L.bottom.valid()) {
 // Не сворачивается и не отключается: по требованию к оболочке САПР состояние
 // расчёта видно всегда, даже когда 3D-вид развёрнут на всё окно.
 if (L.status.valid()) {
-    if (uiDockBeginStatusBar(L.status, uiFontScale)) {
-        drawUiStatusBar();
-        caeDrawStatusBarCae(uiSt.workspace);
+    if (uiDockBeginStatusBar(L.status, uiFontScale, uiSt.theme)) {
+        if (uiSt.workspace == 0) drawUiStatusBar(uiSt.theme);
+        else caeDrawStatusBarCae(uiSt.workspace);
         uiDockEndStatusBar();
     }
 }

@@ -35,7 +35,7 @@ bool showSlicePlane  = true;
 bool showColorLegend = true;
 bool autoRotate      = false;
 
-glm::vec3 bgColor        = glm::vec3(0.05f, 0.06f, 0.09f);
+glm::vec3 bgColor        = glm::vec3(0.12f, 0.14f, 0.18f);
 glm::vec3 bboxColor      = glm::vec3(0.3f, 0.3f, 0.3f);
 glm::vec3 obstacleColor  = glm::vec3(0.2f, 0.5f, 0.9f);
 glm::vec3 groundColor    = glm::vec3(0.15f, 0.15f, 0.18f);

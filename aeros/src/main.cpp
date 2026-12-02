@@ -1422,7 +1422,15 @@ int main(int argc, char** argv) {
                     lbmParams.stepsPerFrame++;
                 }
             }
+            if (aeroFlightMode && lbmInitialized) {
+                lbmSetMovingBody(getFlightModelMatrix(), g_flightState.position,
+                                 g_flightState.velocity, g_flightState.angVel);
+            } else if (!aeroFlightMode && lbmIsMovingBodyActive()) {
+                lbmClearMovingBody();
+            }
             updateLBM(physClock.tickDt, lbmStepsThisFrame);
+        } else if (!aeroFlightMode && lbmIsMovingBodyActive()) {
+            lbmClearMovingBody();
         }
         auto tLBM1 = std::chrono::high_resolution_clock::now();
         perfLBMms = std::chrono::duration<float, std::milli>(tLBM1-tLBM0).count();
@@ -1792,16 +1800,7 @@ int main(int argc, char** argv) {
             if (!modelInFrustum) perfCulledTriangles = modelVertexCount/3;
             else perfCulledTriangles = 0;
         }
-        int effectiveParticleCount = 0;
-        if (false) {
-            float distToCenter = glm::length(cameraPos - center);
-            int lod = computeLODLevel(distToCenter, maxDim);
-            if (lod==1) effectiveParticleCount = 0/2;
-            else if (lod==2) effectiveParticleCount = 0/4;
-            else if (lod>=3) effectiveParticleCount = 0/8;
-            if (perfFrameMs > 20.0f) effectiveParticleCount = (int)(effectiveParticleCount * 0.7f);
-            if (effectiveParticleCount < 100) effectiveParticleCount = 100;
-        }
+        int effectiveParticleCount = aeroVolumetricEnabled ? (int)g_smokeParticles.size() : 0;
         auto tCull1 = std::chrono::high_resolution_clock::now();
         perfCullingMs = std::chrono::duration<float, std::milli>(tCull1-tCull0).count();
 

@@ -17,7 +17,7 @@ Language currentLanguage = Language::Russian; // По умолчанию рус�
 // Таблица переводов по ключам — v1.17.0
 static std::unordered_map<std::string, std::pair<std::string, std::string>> translationTable = {
     // Общие
-    {"app.title", {"Aeros Engine v" AEROS_VERSION_STRING " Ultra Realistic+ [EN/RU]", "Aeros Engine v" AEROS_VERSION_STRING " Ультра Реалистичный+ [EN/RU]"}},
+    {"app.title", {"Aeros Engine " AEROS_VERSION_STRING, "Aeros Engine " AEROS_VERSION_STRING}},
     {"fps", {"FPS", "Кадров/с"}},
     {"frame", {"Frame", "Кадр"}},
     {"vertices", {"Vertices", "Вершин"}},
@@ -39,7 +39,7 @@ static std::unordered_map<std::string, std::pair<std::string, std::string>> tran
     {"perf.show_memory", {"Show Memory Usage", "Показывать память"}},
 
     // Realistic Aero
-    {"aero.title", {"Realistic Aero — Ultra Photo Mode", "Реалистичная Аэро — Ультра Фото Режим"}},
+    {"aero.title", {"Aerodynamic Visualization", "Аэродинамическая визуализация"}},
     {"aero.visualization", {"Visualization", "Визуализация"}},
     {"aero.color_map", {"Color Map", "Цветовая схема"}},
     {"aero.color_streamlines", {"Color Streamlines by Velocity", "Окраска линий тока по скорости"}},
@@ -142,7 +142,7 @@ static std::unordered_map<std::string, std::pair<std::string, std::string>> tran
     {"display.language", {"Language / Язык", "Язык / Language"}},
 
     // LBM
-    {"lbm.title", {"LBM - Lattice Boltzmann — Ultra+", "LBM - Решеточный Больцман — Ультра+"}},
+    {"lbm.title", {"LBM Solver (D3Q19)", "Решатель LBM (D3Q19)"}},
     {"lbm.enable", {"Enable LBM (High-Accuracy Physics)", "Включить LBM (Точная физика)"}},
     {"lbm.steps", {"Steps per Frame", "Шагов за кадр"}},
     {"lbm.tau", {"Tau (relaxation)", "Тау (релаксация)"}},
@@ -164,14 +164,14 @@ static std::unordered_map<std::string, std::pair<std::string, std::string>> tran
     {"compute.load_settings", {"Load Settings", "Загрузить настройки"}},
 
     // Test
-    {"test.title", {"Test Mode — Ultra", "Режим тестов — Ультра"}},
+    {"test.title", {"Diagnostics & Tests", "Диагностика и тесты"}},
     {"test.enable", {"Enable Test Mode", "Включить тесты"}},
     {"test.continuous", {"Continuous Validation", "Непрерывная проверка"}},
     {"test.run_all", {"Run All Tests", "Запустить все тесты"}},
     {"test.physics_only", {"Physics Only", "Только физика"}},
     {"test.code_only", {"Code Only", "Только код"}},
     {"test.lbm_only", {"LBM Only", "Только LBM"}},
-    {"test.realistic_only", {"Realistic Only", "Только реалистичность"}},
+    {"test.realistic_only", {"Aero Vis Only", "Только визуализация"}},
     {"test.opt_only", {"Opt Only", "Только оптимизация"}},
     {"test.clear_log", {"Clear Log", "Очистить лог"}},
 };

@@ -689,22 +689,32 @@ void computeLiftDrag() {
         dragMagnitude += Cd_wave * q * refArea;
     }
 
-    // В режиме LBM (после прогрева >=80 шагов, без земли) приоритет у баланса импульса
-    // по контрольному объёму: он учитывает давление, вязкое трение и след напрямую из LBM.
+    // В режиме LBM приоритет у точного метода обмена импульсом (MEM) при подвижном
+    // теле, наличии земли, BFL или нестационарном следе; иначе используется баланс
+    // импульса по контрольному объёму (с переходом на MEM при недоступности КО).
+    // Момент вокруг центра масс также обновляется из MEM.
     if (usingLBM) {
+        glm::vec3 memForceN(0.0f), memMomentNm(0.0f);
+        const bool haveMEM = (lbmCurrentStep >= 20) && lbmMomentumExchangeForceWorld(&memForceN, &memMomentNm);
         glm::vec3 cvForceN(0.0f);
-        if (lbmControlVolumeForceWorld(&cvForceN)) {
-            const float cvDrag = glm::dot(cvForceN, flowDir);
-            if (std::isfinite(cvDrag) && cvDrag > 1e-6f) {
-                dragMagnitude = cvDrag;
+        const bool haveCV = (!lbmIsMovingBodyActive() && !lbmParams.useCurvedBoundary) &&
+                            lbmControlVolumeForceWorld(&cvForceN);
+        const glm::vec3* lbmF = haveCV ? &cvForceN : (haveMEM ? &memForceN : nullptr);
+        if (lbmF) {
+            const float lbmDrag = glm::dot(*lbmF, flowDir);
+            if (std::isfinite(lbmDrag)) {
+                dragMagnitude = lbmDrag;
                 if (liftDirLen >= 1e-6f && std::isfinite(liftDirLen)) {
-                    const float cvLift = glm::dot(cvForceN, liftDir);
-                    if (std::isfinite(cvLift)) {
-                        liftMagnitude = cvLift;
+                    const float lbmLift = glm::dot(*lbmF, liftDir);
+                    if (std::isfinite(lbmLift)) {
+                        liftMagnitude = lbmLift;
                         liftVector = liftDir * liftMagnitude;
                     }
                 }
             }
+        }
+        if (haveMEM && std::isfinite(memMomentNm.x) && std::isfinite(memMomentNm.y) && std::isfinite(memMomentNm.z)) {
+            momentSum = memMomentNm;
         }
     }
 

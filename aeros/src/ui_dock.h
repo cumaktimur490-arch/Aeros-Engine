@@ -117,18 +117,21 @@ inline void uiDockEndSecondaryView() { ImGui::End(); }
 // -----------------------------------------------------
 // Как и uiDockBeginMenuBar(): false означает, что окно уже закрыто здесь и End
 // вызывать не нужно (см. пояснение выше).
-inline bool uiDockBeginStatusBar(const UiRect& r, float fontScale) {
+inline bool uiDockBeginStatusBar(const UiRect& r, float fontScale, int themeId = 0) {
     if (!r.valid()) return false;
+    const aeroui::ThemePalette& p = aeroui::themePalette(themeId);
     ImGui::SetNextWindowPos(ImVec2(r.x, r.y));
     ImGui::SetNextWindowSize(ImVec2(r.w, r.h));
     ImGui::SetNextWindowSizeConstraints(ImVec2(r.w, r.h), ImVec2(r.w, r.h));
     ImGui::SetNextWindowBgAlpha(1.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bgStatus);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
     const bool open = ImGui::Begin("##AerosStatusBar", nullptr,
                                    uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
     if (!open) { ImGui::End(); return false; }
     if (fontScale > 0.5f) ImGui::SetWindowFontScale(fontScale);
     return true;

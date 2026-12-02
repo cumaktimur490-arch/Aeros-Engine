@@ -56,7 +56,7 @@ inline void aeroPolarSampleCdCl(float& outCd, float& outCl) {
     outCl = 0.0f;
     if (!lbmInitialized) return;
     glm::vec3 fN(0.0f);
-    if (!lbmControlVolumeForceWorld(&fN)) return;
+    if (!lbmControlVolumeForceWorld(&fN) && !lbmMomentumExchangeForceWorld(&fN)) return;
     const float rhoPhys = (std::isfinite(airDensity) && airDensity > 0.01f) ? airDensity : 1.225f;
     const float vInf = (std::isfinite(flowSpeed) && flowSpeed > 0.01f) ? flowSpeed : 1.0f;
     const float refA = (std::isfinite(aeroRefArea) && aeroRefArea > 1e-6f) ? aeroRefArea : 1.0f;

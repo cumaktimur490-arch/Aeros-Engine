@@ -157,13 +157,13 @@ inline void applyTheme(int themeId) {
 
     // Строгая геометрия инженерного CAD/CAE: чёткие 1px границы, минимальные скругления,
     // плотная информативная сетка без декоративного «воздуха».
-    s.WindowPadding     = ImVec2(6.0f, 5.0f);
-    s.FramePadding      = ImVec2(6.0f, 3.0f);
-    s.CellPadding       = ImVec2(5.0f, 3.0f);
-    s.ItemSpacing       = ImVec2(6.0f, 4.0f);
-    s.ItemInnerSpacing  = ImVec2(4.0f, 4.0f);
+    s.WindowPadding     = ImVec2(8.0f, 6.0f);
+    s.FramePadding      = ImVec2(7.0f, 4.0f);
+    s.CellPadding       = ImVec2(6.0f, 4.0f);
+    s.ItemSpacing       = ImVec2(6.0f, 5.0f);
+    s.ItemInnerSpacing  = ImVec2(5.0f, 4.0f);
     s.IndentSpacing     = 14.0f;
-    s.ScrollbarSize     = 12.0f;
+    s.ScrollbarSize     = 11.0f;
     s.GrabMinSize       = 9.0f;
 
     s.WindowBorderSize  = 1.0f;
@@ -175,12 +175,12 @@ inline void applyTheme(int themeId) {
     s.TabBarOverlineSize= 2.0f;
 
     s.WindowRounding    = 0.0f;
-    s.ChildRounding     = 2.0f;
-    s.FrameRounding     = 2.0f;
-    s.PopupRounding     = 2.0f;
-    s.ScrollbarRounding = 2.0f;
+    s.ChildRounding     = 3.0f;
+    s.FrameRounding     = 3.0f;
+    s.PopupRounding     = 3.0f;
+    s.ScrollbarRounding = 3.0f;
     s.GrabRounding      = 2.0f;
-    s.TabRounding       = 2.0f;
+    s.TabRounding       = 3.0f;
     s.TreeLinesFlags    = ImGuiTreeNodeFlags_DrawLinesToNodes;
     s.TreeLinesSize     = 1.0f;
 
