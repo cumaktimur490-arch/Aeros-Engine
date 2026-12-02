@@ -7,6 +7,7 @@
 // =====================================================
 
 #include <glm/glm.hpp>
+#include <cstdint>
 #include <vector>
 #include <string>
 
@@ -102,6 +103,8 @@ extern unsigned int modelVBO_vertices;
 extern unsigned int modelVBO_normals;
 extern unsigned int modelVBO_colors;
 extern int   modelVertexCount;
+extern uint64_t g_modelMeshRevision;
+extern uint64_t g_modelColorRevision;
 extern std::vector<float> g_vertices;
 extern std::vector<float> g_normals;
 extern std::vector<float> g_vertexColors;

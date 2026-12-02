@@ -40,6 +40,7 @@ bool caeColorOverride = false;
 static size_t s_colorVboBytes = 0;
 
 void uploadVertexColorsToGPU() {
+    ++g_modelColorRevision;
     if (!glBackendActive()) return;   // v1.33.0 — Vulkan читает g_vertexColors сам
     int numVerts = (int)(g_vertices.size() / 3);
     if (numVerts == 0 || modelVAO == 0) return;

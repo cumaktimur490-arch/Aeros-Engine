@@ -75,6 +75,8 @@ int streamlineVertexCount  = 0;
 
 unsigned int modelVAO = 0, modelVBO_vertices = 0, modelVBO_normals = 0, modelVBO_colors = 0;
 int modelVertexCount = 0;
+uint64_t g_modelMeshRevision = 0;
+uint64_t g_modelColorRevision = 0;
 std::vector<float> g_vertices;
 std::vector<float> g_normals;
 std::vector<float> g_vertexColors;

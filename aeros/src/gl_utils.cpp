@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
 #include <cmath>
+#include <chrono>
 #include <iostream>
 #include <vector>
 #include <cstring>
@@ -19,6 +20,8 @@
 #include "lbm.h"
 #include "atmosphere.h"
 #include "interesting.h"
+#include "camera_benchmark.h"
+#include "phys_sim.h"
 
 // =====================================================
 // Компиляция шейдерной программы с проверкой ошибок — v1.9.0 улучшено
@@ -252,8 +255,30 @@ void createGrid(float size, int divisions) {
 }
 
 void createSlicePlane(int axis, float pos01) {
+    struct SliceOutlineCache {
+        unsigned int vao = 0;
+        int axis = -1;
+        float pos = -1.0f;
+        float sizeScale = -1.0f;
+        float extendBehind = -1.0f;
+        float offU = 9999.0f;
+        float offV = 9999.0f;
+        glm::vec3 bmin = glm::vec3(0.0f);
+        glm::vec3 bmax = glm::vec3(0.0f);
+    };
+    static SliceOutlineCache s_ol;
     if (sliceVAO == 0) glGenVertexArrays(1, &sliceVAO);
     if (sliceVBO == 0) glGenBuffers(1, &sliceVBO);
+    if (s_ol.vao == sliceVAO &&
+        s_ol.axis == axis &&
+        std::fabs(s_ol.pos - pos01) < 1e-5f &&
+        std::fabs(s_ol.sizeScale - aeroSliceSizeScale) < 1e-5f &&
+        std::fabs(s_ol.extendBehind - aeroSliceExtendBehind) < 1e-5f &&
+        std::fabs(s_ol.offU - aeroSliceOffsetU) < 1e-5f &&
+        std::fabs(s_ol.offV - aeroSliceOffsetV) < 1e-5f &&
+        s_ol.bmin == minBB && s_ol.bmax == maxBB) {
+        return;
+    }
 
     glm::vec3 pSlice(0.0f);
     int uAxis = 0, vAxis = 2;
@@ -278,6 +303,16 @@ void createSlicePlane(int axis, float pos01) {
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
     glBindVertexArray(0);
+
+    s_ol.vao = sliceVAO;
+    s_ol.axis = axis;
+    s_ol.pos = pos01;
+    s_ol.sizeScale = aeroSliceSizeScale;
+    s_ol.extendBehind = aeroSliceExtendBehind;
+    s_ol.offU = aeroSliceOffsetU;
+    s_ol.offV = aeroSliceOffsetV;
+    s_ol.bmin = minBB;
+    s_ol.bmax = maxBB;
 }
 
 static unsigned int s_sliceMeshVAO = 0;
@@ -433,51 +468,83 @@ static void renderCFDSliceGpuGL(const float* modelMat4, const float* viewMat4, c
     const size_t total = (size_t)lbmNx * (size_t)lbmNy * (size_t)lbmNz;
     if (total == 0 || lbmUxWorld.size() != total) return;
 
-    const bool needVolUpload = (s_gpuVolNx != lbmNx) || (s_gpuVolNy != lbmNy) || (s_gpuVolNz != lbmNz) ||
-                               (s_gpuVolStep != lbmCurrentStep) || (s_gpuVolVisMode != (int)aeroVisMode) ||
-                               (s_gpuVolVertCount != modelVertexCount);
+    static auto s_lastUploadTime = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    const auto nowTp = std::chrono::steady_clock::now();
+    const float elapsedSinceUpload = std::chrono::duration<float>(nowTp - s_lastUploadTime).count();
+
+    const bool dimChanged = (s_gpuVolNx != lbmNx) || (s_gpuVolNy != lbmNy) || (s_gpuVolNz != lbmNz);
+    const bool modeOrModelChanged = (s_gpuVolVisMode != (int)aeroVisMode) || (s_gpuVolVertCount != modelVertexCount);
+    const bool stepChanged = (s_gpuVolStep != lbmCurrentStep);
+    const bool needVolUpload = dimChanged || modeOrModelChanged ||
+                               (stepChanged && (elapsedSinceUpload >= 0.045f || std::abs(lbmCurrentStep - s_gpuVolStep) >= 6));
+    const bool needSolidUpload = dimChanged || (s_gpuVolVertCount != modelVertexCount) || lbmIsMovingBodyActive();
+
     const float vinf = std::max(0.01f, flowSpeed);
     const float rho = std::max(1e-3f, airDensity);
     const float qDyn = std::max(1e-6f, 0.5f * rho * vinf * vinf);
     const float aSnd = std::max(1.0f, speedOfSound);
 
     if (needVolUpload) {
-        std::vector<float> rgba(total * 4u, 0.0f);
-        std::vector<unsigned char> solid(total, 0u);
-        for (size_t i = 0; i < total; ++i) {
+        static std::vector<float> rgba;
+        static std::vector<unsigned char> solid;
+        if (rgba.size() != total * 4u) rgba.assign(total * 4u, 0.0f);
+        if (needSolidUpload && solid.size() != total) solid.assign(total, 0u);
+
+        const int visModeInt = (int)aeroVisMode;
+        const long long totalLL = (long long)total;
+        const size_t uySz = lbmUyWorld.size();
+        const size_t uzSz = lbmUzWorld.size();
+        const size_t pSz  = lbmPressure.size();
+        const size_t vSz  = lbmVorticityMag.size();
+        const size_t qSz  = lbmQCriterion.size();
+        const size_t tSz  = lbmTKEField.size();
+        const size_t sSz  = lbmIsSolid.size();
+        const float invQDyn = 1.0f / qDyn;
+        const float invASnd = 1.0f / aSnd;
+        const float inv2Dx = 0.5f / std::max(1e-6f, lbmCellSizeX);
+        const float inv2Dy = 0.5f / std::max(1e-6f, lbmCellSizeY);
+        const float inv2Dz = 0.5f / std::max(1e-6f, lbmCellSizeZ);
+        const size_t sy = (size_t)lbmNx;
+        const size_t sz = (size_t)lbmNx * (size_t)lbmNy;
+
+        #ifdef _OPENMP
+        #pragma omp parallel for schedule(static) if(totalLL >= 16384)
+        #endif
+        for (long long ii = 0; ii < totalLL; ++ii) {
+            const size_t i = (size_t)ii;
             const float vx = std::isfinite(lbmUxWorld[i]) ? lbmUxWorld[i] : 0.0f;
-            const float vy = (i < lbmUyWorld.size() && std::isfinite(lbmUyWorld[i])) ? lbmUyWorld[i] : 0.0f;
-            const float vz = (i < lbmUzWorld.size() && std::isfinite(lbmUzWorld[i])) ? lbmUzWorld[i] : 0.0f;
+            const float vy = (i < uySz && std::isfinite(lbmUyWorld[i])) ? lbmUyWorld[i] : 0.0f;
+            const float vz = (i < uzSz && std::isfinite(lbmUzWorld[i])) ? lbmUzWorld[i] : 0.0f;
             const float spd = std::sqrt(vx*vx + vy*vy + vz*vz);
             float sc = spd;
-            switch (aeroVisMode) {
-                case AeroVisMode::Pressure:
-                    sc = (i < lbmPressure.size() && std::isfinite(lbmPressure[i])) ? (lbmPressure[i] / qDyn) : 0.0f;
+            switch (visModeInt) {
+                case (int)AeroVisMode::Pressure:
+                    sc = (i < pSz && std::isfinite(lbmPressure[i])) ? (lbmPressure[i] * invQDyn) : 0.0f;
                     break;
-                case AeroVisMode::Vorticity:
-                    sc = (i < lbmVorticityMag.size() && std::isfinite(lbmVorticityMag[i])) ? lbmVorticityMag[i] : 0.0f;
+                case (int)AeroVisMode::Vorticity:
+                    sc = (i < vSz && std::isfinite(lbmVorticityMag[i])) ? lbmVorticityMag[i] : 0.0f;
                     break;
-                case AeroVisMode::QCriterion:
-                    sc = (i < lbmQCriterion.size() && std::isfinite(lbmQCriterion[i])) ? lbmQCriterion[i] : 0.0f;
+                case (int)AeroVisMode::QCriterion:
+                    sc = (i < qSz && std::isfinite(lbmQCriterion[i])) ? lbmQCriterion[i] : 0.0f;
                     break;
-                case AeroVisMode::TurbulentKE:
-                    sc = (i < lbmTKEField.size() && std::isfinite(lbmTKEField[i])) ? lbmTKEField[i] : 0.0f;
+                case (int)AeroVisMode::TurbulentKE:
+                    sc = (i < tSz && std::isfinite(lbmTKEField[i])) ? lbmTKEField[i] : 0.0f;
                     break;
-                case AeroVisMode::MachNumber:
-                    sc = spd / aSnd;
+                case (int)AeroVisMode::MachNumber:
+                    sc = spd * invASnd;
                     break;
-                case AeroVisMode::Helicity: {
+                case (int)AeroVisMode::Helicity: {
                     const int x = (int)(i % (size_t)lbmNx);
                     const int y = (int)((i / (size_t)lbmNx) % (size_t)lbmNy);
-                    const int z = (int)(i / ((size_t)lbmNx * (size_t)lbmNy));
-                    if (x > 0 && x < lbmNx - 1 && y > 0 && y < lbmNy - 1 && z > 0 && z < lbmNz - 1) {
-                        const size_t sy = (size_t)lbmNx, sz = (size_t)lbmNx * (size_t)lbmNy;
-                        const float dux_dy = (lbmUxWorld[i + sy] - lbmUxWorld[i - sy]) / (2.0f * std::max(1e-6f, lbmCellSizeY));
-                        const float dux_dz = (lbmUxWorld[i + sz] - lbmUxWorld[i - sz]) / (2.0f * std::max(1e-6f, lbmCellSizeZ));
-                        const float duy_dx = (lbmUyWorld[i + 1]  - lbmUyWorld[i - 1])  / (2.0f * std::max(1e-6f, lbmCellSizeX));
-                        const float duy_dz = (lbmUyWorld[i + sz] - lbmUyWorld[i - sz]) / (2.0f * std::max(1e-6f, lbmCellSizeZ));
-                        const float duz_dx = (lbmUzWorld[i + 1]  - lbmUzWorld[i - 1])  / (2.0f * std::max(1e-6f, lbmCellSizeX));
-                        const float duz_dy = (lbmUzWorld[i + sy] - lbmUzWorld[i - sy]) / (2.0f * std::max(1e-6f, lbmCellSizeY));
+                    const int z = (int)(i / sz);
+                    if (x > 0 && x < lbmNx - 1 && y > 0 && y < lbmNy - 1 && z > 0 && z < lbmNz - 1 &&
+                        uySz == total && uzSz == total) {
+                        const float dux_dy = (lbmUxWorld[i + sy] - lbmUxWorld[i - sy]) * inv2Dy;
+                        const float dux_dz = (lbmUxWorld[i + sz] - lbmUxWorld[i - sz]) * inv2Dz;
+                        const float duy_dx = (lbmUyWorld[i + 1]  - lbmUyWorld[i - 1])  * inv2Dx;
+                        const float duy_dz = (lbmUyWorld[i + sz] - lbmUyWorld[i - sz]) * inv2Dz;
+                        const float duz_dx = (lbmUzWorld[i + 1]  - lbmUzWorld[i - 1])  * inv2Dx;
+                        const float duz_dy = (lbmUzWorld[i + sy] - lbmUzWorld[i - sy]) * inv2Dy;
                         const float wx = duz_dy - duy_dz, wy = dux_dz - duz_dx, wz = duy_dx - dux_dy;
                         sc = vx * wx + vy * wy + vz * wz;
                     } else {
@@ -485,9 +552,9 @@ static void renderCFDSliceGpuGL(const float* modelMat4, const float* viewMat4, c
                     }
                     break;
                 }
-                case AeroVisMode::TotalPressure: {
-                    const float p = (i < lbmPressure.size() && std::isfinite(lbmPressure[i])) ? lbmPressure[i] : 0.0f;
-                    sc = (p + 0.5f * rho * spd * spd) / qDyn;
+                case (int)AeroVisMode::TotalPressure: {
+                    const float p = (i < pSz && std::isfinite(lbmPressure[i])) ? lbmPressure[i] : 0.0f;
+                    sc = (p + 0.5f * rho * spd * spd) * invQDyn;
                     break;
                 }
                 default:
@@ -498,32 +565,45 @@ static void renderCFDSliceGpuGL(const float* modelMat4, const float* viewMat4, c
             rgba[i*4u + 1u] = vy;
             rgba[i*4u + 2u] = vz;
             rgba[i*4u + 3u] = sc;
-            solid[i] = (i < lbmIsSolid.size() && lbmIsSolid[i]) ? 255u : 0u;
+            if (needSolidUpload) {
+                solid[i] = (i < sSz && lbmIsSolid[i]) ? 255u : 0u;
+            }
         }
 
         glBindTexture(GL_TEXTURE_3D, s_gpuVolTex);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA32F, lbmNx, lbmNy, lbmNz, 0, GL_RGBA, GL_FLOAT, rgba.data());
+        if (dimChanged) {
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA32F, lbmNx, lbmNy, lbmNz, 0, GL_RGBA, GL_FLOAT, rgba.data());
+        } else {
+            glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lbmNx, lbmNy, lbmNz, GL_RGBA, GL_FLOAT, rgba.data());
+        }
 
-        glBindTexture(GL_TEXTURE_3D, s_gpuSolidTex);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_R8, lbmNx, lbmNy, lbmNz, 0, GL_RED, GL_UNSIGNED_BYTE, solid.data());
+        if (needSolidUpload) {
+            glBindTexture(GL_TEXTURE_3D, s_gpuSolidTex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            if (dimChanged) {
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+                glTexImage3D(GL_TEXTURE_3D, 0, GL_R8, lbmNx, lbmNy, lbmNz, 0, GL_RED, GL_UNSIGNED_BYTE, solid.data());
+            } else {
+                glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lbmNx, lbmNy, lbmNz, GL_RED, GL_UNSIGNED_BYTE, solid.data());
+            }
+        }
         glBindTexture(GL_TEXTURE_3D, 0);
 
         s_gpuVolNx = lbmNx; s_gpuVolNy = lbmNy; s_gpuVolNz = lbmNz;
         s_gpuVolStep = lbmCurrentStep;
         s_gpuVolVisMode = (int)aeroVisMode;
         s_gpuVolVertCount = modelVertexCount;
+        s_lastUploadTime = nowTp;
     }
 
     glm::vec3 pSlice(0.0f);
@@ -566,35 +646,68 @@ static void renderCFDSliceGpuGL(const float* modelMat4, const float* viewMat4, c
     const float spanV = std::max(1e-3f, vMax - vMin);
     const float licScale = 48.0f / std::max(spanU, spanV);
 
+    struct GpuSliceUniforms {
+        unsigned int prog = 0;
+        int model = -1, view = -1, proj = -1, dMin = -1, dMax = -1;
+        int cmap = -1, vMin = -1, vMax = -1, alpha = -1, lic = -1;
+        int uAx = -1, vAx = -1, licSc = -1, farV = -1, volTex = -1, solidTex = -1;
+    };
+    static GpuSliceUniforms uLoc;
+    if (uLoc.prog != s_gpuSliceProg) {
+        uLoc.prog = s_gpuSliceProg;
+        uLoc.model = glGetUniformLocation(s_gpuSliceProg, "model");
+        uLoc.view = glGetUniformLocation(s_gpuSliceProg, "view");
+        uLoc.proj = glGetUniformLocation(s_gpuSliceProg, "projection");
+        uLoc.dMin = glGetUniformLocation(s_gpuSliceProg, "uDomainMin");
+        uLoc.dMax = glGetUniformLocation(s_gpuSliceProg, "uDomainMax");
+        uLoc.cmap = glGetUniformLocation(s_gpuSliceProg, "uColorMap");
+        uLoc.vMin = glGetUniformLocation(s_gpuSliceProg, "uValMin");
+        uLoc.vMax = glGetUniformLocation(s_gpuSliceProg, "uValMax");
+        uLoc.alpha = glGetUniformLocation(s_gpuSliceProg, "uAlpha");
+        uLoc.lic = glGetUniformLocation(s_gpuSliceProg, "uEnableLIC");
+        uLoc.uAx = glGetUniformLocation(s_gpuSliceProg, "uUAxis");
+        uLoc.vAx = glGetUniformLocation(s_gpuSliceProg, "uVAxis");
+        uLoc.licSc = glGetUniformLocation(s_gpuSliceProg, "uLicScale");
+        uLoc.farV = glGetUniformLocation(s_gpuSliceProg, "uFarVal");
+        uLoc.volTex = glGetUniformLocation(s_gpuSliceProg, "uVolTex");
+        uLoc.solidTex = glGetUniformLocation(s_gpuSliceProg, "uSolidTex");
+    }
+
     glDepthMask(GL_FALSE);
     glUseProgram(s_gpuSliceProg);
-    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "model"), 1, GL_FALSE, modelMat4);
-    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "view"), 1, GL_FALSE, viewMat4);
-    glUniformMatrix4fv(glGetUniformLocation(s_gpuSliceProg, "projection"), 1, GL_FALSE, projMat4);
-    glUniform3f(glGetUniformLocation(s_gpuSliceProg, "uDomainMin"), lbmMinX, lbmMinY, lbmMinZ);
-    glUniform3f(glGetUniformLocation(s_gpuSliceProg, "uDomainMax"), lbmMaxX, lbmMaxY, lbmMaxZ);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uColorMap"), aeroColorMap);
-    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uValMin"), valMin);
-    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uValMax"), valMax);
-    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uAlpha"), alpha);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uEnableLIC"), aeroSliceLIC ? 1 : 0);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uUAxis"), uAxis);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uVAxis"), vAxis);
-    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uLicScale"), licScale);
-    glUniform1f(glGetUniformLocation(s_gpuSliceProg, "uFarVal"), farVal);
+    glUniformMatrix4fv(uLoc.model, 1, GL_FALSE, modelMat4);
+    glUniformMatrix4fv(uLoc.view, 1, GL_FALSE, viewMat4);
+    glUniformMatrix4fv(uLoc.proj, 1, GL_FALSE, projMat4);
+    glUniform3f(uLoc.dMin, lbmMinX, lbmMinY, lbmMinZ);
+    glUniform3f(uLoc.dMax, lbmMaxX, lbmMaxY, lbmMaxZ);
+    glUniform1i(uLoc.cmap, aeroColorMap);
+    glUniform1f(uLoc.vMin, valMin);
+    glUniform1f(uLoc.vMax, valMax);
+    glUniform1f(uLoc.alpha, alpha);
+    glUniform1i(uLoc.lic, aeroSliceLIC ? 1 : 0);
+    glUniform1i(uLoc.uAx, uAxis);
+    glUniform1i(uLoc.vAx, vAxis);
+    glUniform1f(uLoc.licSc, licScale);
+    glUniform1f(uLoc.farV, farVal);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_3D, s_gpuVolTex);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uVolTex"), 0);
+    glUniform1i(uLoc.volTex, 0);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_3D, s_gpuSolidTex);
-    glUniform1i(glGetUniformLocation(s_gpuSliceProg, "uSolidTex"), 1);
+    glUniform1i(uLoc.solidTex, 1);
 
+    static float s_lastQuad[18] = {};
+    static bool s_hasQuad = false;
     glBindVertexArray(s_gpuSliceVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, s_gpuSliceVBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_DYNAMIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
+    if (!s_hasQuad || std::memcmp(s_lastQuad, quad, sizeof(quad)) != 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, s_gpuSliceVBO);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        std::memcpy(s_lastQuad, quad, sizeof(quad));
+        s_hasQuad = true;
+    }
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
 
@@ -643,8 +756,12 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
     static SliceCacheKey sc;
     static std::vector<float> s_pos, s_norm, s_col;
 
-    const float curFlowTime = (float)glfwGetTime() * (std::isfinite(timeScale) && timeScale > 0.0f ? std::min(timeScale, 10.0f) : 1.0f);
-    const bool animDirty = (!lbmParams.enabled && timeScale > 1e-4f && std::fabs(curFlowTime - sc.flowTime) >= 0.032f);
+    const bool benchFreezeFlow = cameraOrbitBench().active && cameraOrbitBench().freezeFlow;
+    const bool inspectFrozen = (physSimStage() == PhysSimStage::InspectReady);
+    const float curFlowTime = flowParams.time;
+    const bool animDirty = (!lbmParams.enabled && !benchFreezeFlow && !inspectFrozen &&
+                            wakeStrength > 0.001f && timeScale > 1e-4f &&
+                            std::fabs(curFlowTime - sc.flowTime) >= 0.08f);
 
     const bool dirty = (sc.axis != aeroSliceAxis) ||
                        (std::fabs(sc.pos - aeroSlicePos) > 1e-4f) ||
@@ -722,15 +839,31 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
     }
 
     if (s_sliceMeshVAO != 0 && s_sliceMeshVertCount > 0) {
+        struct SliceMeshUniforms {
+            unsigned int prog = 0;
+            int model = -1, view = -1, proj = -1;
+            int useLighting = -1, useVertexColor = -1, useRealistic = -1, alpha = -1;
+        };
+        static SliceMeshUniforms su;
+        if (su.prog != modelShaderProgram) {
+            su.prog = modelShaderProgram;
+            su.model = glGetUniformLocation(modelShaderProgram, "model");
+            su.view = glGetUniformLocation(modelShaderProgram, "view");
+            su.proj = glGetUniformLocation(modelShaderProgram, "projection");
+            su.useLighting = glGetUniformLocation(modelShaderProgram, "useLighting");
+            su.useVertexColor = glGetUniformLocation(modelShaderProgram, "useVertexColor");
+            su.useRealistic = glGetUniformLocation(modelShaderProgram, "useRealisticLighting");
+            su.alpha = glGetUniformLocation(modelShaderProgram, "alpha");
+        }
         glDepthMask(GL_FALSE);
         glUseProgram(modelShaderProgram);
-        glUniformMatrix4fv(glGetUniformLocation(modelShaderProgram, "model"), 1, GL_FALSE, modelMat4);
-        glUniformMatrix4fv(glGetUniformLocation(modelShaderProgram, "view"), 1, GL_FALSE, viewMat4);
-        glUniformMatrix4fv(glGetUniformLocation(modelShaderProgram, "projection"), 1, GL_FALSE, projMat4);
-        glUniform1i(glGetUniformLocation(modelShaderProgram, "useLighting"), 0);
-        glUniform1i(glGetUniformLocation(modelShaderProgram, "useVertexColor"), 1);
-        glUniform1i(glGetUniformLocation(modelShaderProgram, "useRealisticLighting"), 0);
-        glUniform1f(glGetUniformLocation(modelShaderProgram, "alpha"), alpha);
+        glUniformMatrix4fv(su.model, 1, GL_FALSE, modelMat4);
+        glUniformMatrix4fv(su.view, 1, GL_FALSE, viewMat4);
+        glUniformMatrix4fv(su.proj, 1, GL_FALSE, projMat4);
+        glUniform1i(su.useLighting, 0);
+        glUniform1i(su.useVertexColor, 1);
+        glUniform1i(su.useRealistic, 0);
+        glUniform1f(su.alpha, alpha);
         glBindVertexArray(s_sliceMeshVAO);
         glDrawArrays(GL_TRIANGLES, 0, s_sliceMeshVertCount);
         glBindVertexArray(0);
@@ -740,7 +873,8 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
 
 static unsigned int s_smokeVAO = 0, s_smokePosVBO = 0, s_smokeColVBO = 0;
 static unsigned int s_acoustVAO = 0, s_acoustPosVBO = 0, s_acoustColVBO = 0;
-static unsigned int s_intLineVAO = 0, s_intLineVBO = 0;
+static unsigned int s_vortexLineVAO = 0, s_vortexLineVBO = 0;
+static unsigned int s_streakLineVAO = 0, s_streakLineVBO = 0;
 
 void renderInterestingGL(unsigned int particleShaderProgram,
                          unsigned int lineShaderProgram,
@@ -752,59 +886,107 @@ void renderInterestingGL(unsigned int particleShaderProgram,
     static std::vector<float> s_smokePos, s_smokeCol;
     static std::vector<float> s_vortexVerts, s_streakVerts;
     static std::vector<float> s_acoustPos, s_acoustCol;
-    buildInterestingRenderBuffers(s_smokePos, s_smokeCol, s_vortexVerts, s_streakVerts, s_acoustPos, s_acoustCol);
+    static float s_lastFlowT = -1.0f;
+    static int s_lastStep = -999;
+    static int s_lastFlags = -1;
+    static bool s_hasBufs = false;
+    const int curFlags = (aeroVolumetricEnabled ? 1 : 0) | (aeroShowVortexTubes ? 2 : 0) |
+                         (aeroShowStreaklines ? 4 : 0) | (aeroShowAeroAcoustic ? 8 : 0);
+    const int curStep = lbmInitialized ? lbmCurrentStep : -1;
+    const bool benchFreeze = cameraOrbitBench().active && cameraOrbitBench().freezeFlow;
+    const bool rebuilt = !s_hasBufs || s_lastFlags != curFlags || s_lastStep != curStep ||
+                         (!benchFreeze && std::fabs(flowParams.time - s_lastFlowT) > 1e-4f);
+    if (rebuilt) {
+        buildInterestingRenderBuffers(s_smokePos, s_smokeCol, s_vortexVerts, s_streakVerts, s_acoustPos, s_acoustCol);
+        s_lastFlowT = flowParams.time;
+        s_lastStep = curStep;
+        s_lastFlags = curFlags;
+        s_hasBufs = true;
+    }
 
     if (lineShaderProgram != 0) {
-        auto drawLines = [&](const std::vector<float>& verts, float width, float alpha) {
+        struct LineUniforms {
+            unsigned int prog = 0;
+            int model = -1, view = -1, proj = -1, useVC = -1, alpha = -1;
+        };
+        static LineUniforms lu;
+        if (lu.prog != lineShaderProgram) {
+            lu.prog = lineShaderProgram;
+            lu.model = glGetUniformLocation(lineShaderProgram, "model");
+            lu.view = glGetUniformLocation(lineShaderProgram, "view");
+            lu.proj = glGetUniformLocation(lineShaderProgram, "projection");
+            lu.useVC = glGetUniformLocation(lineShaderProgram, "useVertexColor");
+            lu.alpha = glGetUniformLocation(lineShaderProgram, "alpha");
+        }
+        auto drawLines = [&](unsigned int& vao, unsigned int& vbo,
+                             const std::vector<float>& verts, float width, float alpha) {
             if (verts.empty()) return;
-            if (s_intLineVAO == 0) glGenVertexArrays(1, &s_intLineVAO);
-            if (s_intLineVBO == 0) glGenBuffers(1, &s_intLineVBO);
-            glBindVertexArray(s_intLineVAO);
-            glBindBuffer(GL_ARRAY_BUFFER, s_intLineVBO);
-            glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
-            glEnableVertexAttribArray(1);
+            const bool created = (vao == 0 || vbo == 0);
+            if (vao == 0) glGenVertexArrays(1, &vao);
+            if (vbo == 0) glGenBuffers(1, &vbo);
+            glBindVertexArray(vao);
+            if (created || rebuilt) {
+                glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+                glEnableVertexAttribArray(0);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+                glEnableVertexAttribArray(1);
+            }
             glUseProgram(lineShaderProgram);
-            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "model"), 1, GL_FALSE, modelMat4);
-            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "view"), 1, GL_FALSE, viewMat4);
-            glUniformMatrix4fv(glGetUniformLocation(lineShaderProgram, "projection"), 1, GL_FALSE, projMat4);
-            glUniform1i(glGetUniformLocation(lineShaderProgram, "useVertexColor"), 1);
-            glUniform1f(glGetUniformLocation(lineShaderProgram, "alpha"), alpha);
+            glUniformMatrix4fv(lu.model, 1, GL_FALSE, modelMat4);
+            glUniformMatrix4fv(lu.view, 1, GL_FALSE, viewMat4);
+            glUniformMatrix4fv(lu.proj, 1, GL_FALSE, projMat4);
+            glUniform1i(lu.useVC, 1);
+            glUniform1f(lu.alpha, alpha);
             glLineWidth(width);
             glDrawArrays(GL_LINES, 0, (GLsizei)(verts.size() / 6));
             glLineWidth(1.0f);
             glBindVertexArray(0);
         };
-        drawLines(s_vortexVerts, 2.5f, glm::clamp(aeroVortexTubeOpacity, 0.1f, 1.0f));
-        drawLines(s_streakVerts, 2.0f, glm::clamp(aeroStreakOpacity, 0.1f, 1.0f));
+        drawLines(s_vortexLineVAO, s_vortexLineVBO, s_vortexVerts, 2.5f, glm::clamp(aeroVortexTubeOpacity, 0.1f, 1.0f));
+        drawLines(s_streakLineVAO, s_streakLineVBO, s_streakVerts, 2.0f, glm::clamp(aeroStreakOpacity, 0.1f, 1.0f));
     }
 
     if (particleShaderProgram != 0) {
+        struct PtUniforms {
+            unsigned int prog = 0;
+            int model = -1, view = -1, proj = -1, ptSz = -1;
+        };
+        static PtUniforms pu;
+        if (pu.prog != particleShaderProgram) {
+            pu.prog = particleShaderProgram;
+            pu.model = glGetUniformLocation(particleShaderProgram, "model");
+            pu.view = glGetUniformLocation(particleShaderProgram, "view");
+            pu.proj = glGetUniformLocation(particleShaderProgram, "projection");
+            pu.ptSz = glGetUniformLocation(particleShaderProgram, "pointSize");
+        }
         auto drawPoints = [&](unsigned int& vao, unsigned int& pbo, unsigned int& cbo,
                               const std::vector<float>& pos, const std::vector<float>& col,
                               float pointSize) {
             if (pos.empty() || col.size() != pos.size()) return;
+            const bool created = (vao == 0 || pbo == 0 || cbo == 0);
             if (vao == 0) glGenVertexArrays(1, &vao);
             if (pbo == 0) glGenBuffers(1, &pbo);
             if (cbo == 0) glGenBuffers(1, &cbo);
             glBindVertexArray(vao);
-            glBindBuffer(GL_ARRAY_BUFFER, pbo);
-            glBufferData(GL_ARRAY_BUFFER, pos.size() * sizeof(float), pos.data(), GL_DYNAMIC_DRAW);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-            glEnableVertexAttribArray(0);
-            glBindBuffer(GL_ARRAY_BUFFER, cbo);
-            glBufferData(GL_ARRAY_BUFFER, col.size() * sizeof(float), col.data(), GL_DYNAMIC_DRAW);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-            glEnableVertexAttribArray(1);
+            if (created || rebuilt) {
+                glBindBuffer(GL_ARRAY_BUFFER, pbo);
+                glBufferData(GL_ARRAY_BUFFER, pos.size() * sizeof(float), pos.data(), GL_DYNAMIC_DRAW);
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+                glEnableVertexAttribArray(0);
+                glBindBuffer(GL_ARRAY_BUFFER, cbo);
+                glBufferData(GL_ARRAY_BUFFER, col.size() * sizeof(float), col.data(), GL_DYNAMIC_DRAW);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+                glEnableVertexAttribArray(1);
+            }
             glEnable(GL_PROGRAM_POINT_SIZE);
             glDepthMask(GL_FALSE);
             glUseProgram(particleShaderProgram);
-            glUniformMatrix4fv(glGetUniformLocation(particleShaderProgram, "model"), 1, GL_FALSE, modelMat4);
-            glUniformMatrix4fv(glGetUniformLocation(particleShaderProgram, "view"), 1, GL_FALSE, viewMat4);
-            glUniformMatrix4fv(glGetUniformLocation(particleShaderProgram, "projection"), 1, GL_FALSE, projMat4);
-            glUniform1f(glGetUniformLocation(particleShaderProgram, "pointSize"), pointSize);
+            glUniformMatrix4fv(pu.model, 1, GL_FALSE, modelMat4);
+            glUniformMatrix4fv(pu.view, 1, GL_FALSE, viewMat4);
+            glUniformMatrix4fv(pu.proj, 1, GL_FALSE, projMat4);
+            glUniform1f(pu.ptSz, pointSize);
             glDrawArrays(GL_POINTS, 0, (GLsizei)(pos.size() / 3));
             glDepthMask(GL_TRUE);
             glBindVertexArray(0);
@@ -844,7 +1026,14 @@ void cleanupGLResources() {
     s_sliceMeshVertCount = 0;
     safeDeleteVAO(s_smokeVAO); safeDeleteBuf(s_smokePosVBO); safeDeleteBuf(s_smokeColVBO);
     safeDeleteVAO(s_acoustVAO); safeDeleteBuf(s_acoustPosVBO); safeDeleteBuf(s_acoustColVBO);
-    safeDeleteVAO(s_intLineVAO); safeDeleteBuf(s_intLineVBO);
+    safeDeleteVAO(s_vortexLineVAO); safeDeleteBuf(s_vortexLineVBO);
+    safeDeleteVAO(s_streakLineVAO); safeDeleteBuf(s_streakLineVBO);
+    safeDeleteVAO(s_gpuSliceVAO); safeDeleteBuf(s_gpuSliceVBO);
+    if (s_gpuVolTex != 0) { if (glIsTexture(s_gpuVolTex)) glDeleteTextures(1, &s_gpuVolTex); s_gpuVolTex = 0; }
+    if (s_gpuSolidTex != 0) { if (glIsTexture(s_gpuSolidTex)) glDeleteTextures(1, &s_gpuSolidTex); s_gpuSolidTex = 0; }
+    if (s_gpuSliceProg != 0) { if (glIsProgram(s_gpuSliceProg)) glDeleteProgram(s_gpuSliceProg); s_gpuSliceProg = 0; }
+    s_gpuVolNx = s_gpuVolNy = s_gpuVolNz = 0;
+    s_gpuVolStep = -999; s_gpuVolVisMode = -1; s_gpuVolVertCount = -1;
     safeDeleteVAO(gridVAO); safeDeleteBuf(gridVBO);
     safeDeleteVAO(streamlineVAO); safeDeleteBuf(streamlineVBO);
     safeDeleteVAO(liftDragVAO); safeDeleteBuf(liftDragVBO);

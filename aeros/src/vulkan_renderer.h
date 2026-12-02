@@ -170,6 +170,13 @@ public:
                                 float alpha) {
         (void)verts; (void)norms; (void)colors; (void)count; (void)modelMatrix; (void)tint; (void)alpha;
     }
+    // Треугольники с кэшированием на GPU по ревизии (например, сетка CFD-среза).
+    virtual void sceneCachedTriangles(const float* verts, const float* norms, const float* colors,
+                                      int count, const glm::mat4& modelMatrix, glm::vec3 tint,
+                                      float alpha, uint64_t revision) {
+        (void)revision;
+        sceneTriangles(verts, norms, colors, count, modelMatrix, tint, alpha);
+    }
     virtual void sceneSetLighting(bool lighting) { (void)lighting; }
     // Линии: 6 float на вершину (позиция + цвет), рисуются с матрицей modelMatrix.
     virtual void sceneLines(const float* verts, int count, glm::vec3 tint, float alpha,
@@ -248,6 +255,9 @@ public:
     void sceneTriangles(const float* verts, const float* norms, const float* colors,
                         int count, const glm::mat4& modelMatrix, glm::vec3 tint,
                         float alpha) override;
+    void sceneCachedTriangles(const float* verts, const float* norms, const float* colors,
+                              int count, const glm::mat4& modelMatrix, glm::vec3 tint,
+                              float alpha, uint64_t revision) override;
     void sceneSetLighting(bool lighting) override { sceneLighting = lighting; }
     void sceneLines(const float* verts, int count, glm::vec3 tint, float alpha,
                     float width, const glm::mat4& modelMatrix) override;
@@ -292,6 +302,7 @@ private:
     // Тот же порядок объявлен в shaders/scene.vert.
     struct DrawCmd {
         int pipeline = 0;  // 0 — треугольники, 1 — точки, 2 — линии
+        uint8_t bufferSrc = 0; // 0 — кадровый буфер, 1 — кэш модели, 2 — кэш среза
         uint32_t first = 0;
         uint32_t count = 0;
         float mvp[16] = {0};
@@ -307,8 +318,22 @@ private:
         void* mapped = nullptr; // указатель на отображённую память
         size_t capacityVerts = 0;
     };
+    struct StaticMeshSlot {
+        AerosVkHandle buffer;
+        AerosVkHandle memory;
+        void* mapped = nullptr;
+        size_t capacityVerts = 0;
+        uint32_t vertCount = 0;
+        const float* vertsPtr = nullptr;
+        const float* normsPtr = nullptr;
+        const float* colorsPtr = nullptr;
+        uint64_t revA = 0;
+        uint64_t revB = 0;
+    };
     static const int kFramesInFlight = 2;
     FrameData frames[kFramesInFlight];
+    StaticMeshSlot cachedModelFrames[kFramesInFlight];
+    StaticMeshSlot cachedSliceFrames[kFramesInFlight];
 
     // Дескрипторы Vulkan. Диспетчеризуемые (VkInstance, VkDevice, VkQueue,
     // VkCommandBuffer) — всегда указатели, поэтому void*. Остальные — через
@@ -361,10 +386,15 @@ private:
 
     // Вспомогательные функции записи геометрии
     bool ensureFrameCapacity(size_t verts);
+    bool ensureStaticSlotCapacity(StaticMeshSlot& slot, size_t verts);
+    bool uploadStaticSlot(StaticMeshSlot& slot, const float* verts, const float* norms,
+                          const float* colors, int count, uint64_t revA, uint64_t revB);
+    void destroyStaticSlot(StaticMeshSlot& slot);
     void appendVertex(float px, float py, float pz, float nx, float ny, float nz,
                       float r, float g, float b);
     void pushCmd(int pipeline, uint32_t first, uint32_t count, const glm::mat4& mvp,
-                 glm::vec3 lightDir, bool lit, glm::vec3 tint, float alpha, float pointSize);
+                 glm::vec3 lightDir, bool lit, glm::vec3 tint, float alpha, float pointSize,
+                 uint8_t bufferSrc = 0);
 
     // Состояние сцены на текущий кадр
     glm::mat4 sceneViewProj{1.0f};

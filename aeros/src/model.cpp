@@ -147,6 +147,8 @@ static bool applyLoadedGeometry(std::vector<float>& vertices, std::vector<float>
     glBindVertexArray(0);
     }
     modelVertexCount = (int)(vertices.size() / 3);
+    ++g_modelMeshRevision;
+    ++g_modelColorRevision;
 
     std::cout << "[Model] Loaded: " << sourceLabel << " verts=" << modelVertexCount 
               << " tris=" << modelVertexCount/3 

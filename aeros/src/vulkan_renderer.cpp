@@ -1232,6 +1232,88 @@ bool VulkanRenderer::ensureFrameCapacity(size_t verts) {
     return true;
 }
 
+bool VulkanRenderer::ensureStaticSlotCapacity(StaticMeshSlot& slot, size_t verts) {
+    if (slot.buffer && slot.mapped && verts <= slot.capacityVerts) return true;
+    size_t want = std::max<size_t>(verts, 4096);
+    if (slot.capacityVerts > 0) want = std::max(want, slot.capacityVerts + slot.capacityVerts / 2);
+
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (!vkrt::createBuffer((VkPhysicalDevice)physicalDevice, (VkDevice)device,
+                            (VkDeviceSize)want * vklogic::kVertexStride,
+                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true, &buf, &mem)) {
+        lastError = "нет памяти под кэш-буфер меша";
+        return false;
+    }
+    void* mapped = nullptr;
+    if (p_vkMapMemory((VkDevice)device, mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped) {
+        vkrt::destroyBuffer((VkDevice)device, &buf, &mem);
+        lastError = "не удалось отобразить кэш-буфер меша";
+        return false;
+    }
+    destroyStaticSlot(slot);
+    slot.buffer = buf;
+    slot.memory = mem;
+    slot.capacityVerts = want;
+    slot.mapped = mapped;
+    return true;
+}
+
+void VulkanRenderer::destroyStaticSlot(StaticMeshSlot& slot) {
+    if (!device) return;
+    VkDevice dev = (VkDevice)device;
+    if (slot.mapped) p_vkUnmapMemory(dev, (VkDeviceMemory)slot.memory);
+    VkBuffer oldBuf = (VkBuffer)slot.buffer;
+    VkDeviceMemory oldMem = (VkDeviceMemory)slot.memory;
+    vkrt::destroyBuffer(dev, &oldBuf, &oldMem);
+    slot.mapped = nullptr;
+    slot.buffer = nullptr;
+    slot.memory = nullptr;
+    slot.capacityVerts = 0;
+    slot.vertCount = 0;
+    slot.vertsPtr = nullptr;
+    slot.normsPtr = nullptr;
+    slot.colorsPtr = nullptr;
+    slot.revA = 0;
+    slot.revB = 0;
+}
+
+bool VulkanRenderer::uploadStaticSlot(StaticMeshSlot& slot, const float* verts, const float* norms,
+                                      const float* colors, int count, uint64_t revA, uint64_t revB) {
+    if (slot.buffer && slot.mapped &&
+        slot.vertCount == (uint32_t)count &&
+        slot.vertsPtr == verts &&
+        slot.normsPtr == norms &&
+        slot.colorsPtr == colors &&
+        slot.revA == revA &&
+        slot.revB == revB) {
+        return true;
+    }
+    if (!ensureStaticSlotCapacity(slot, (size_t)count)) return false;
+
+    static std::vector<float> s_packScratch;
+    s_packScratch.resize((size_t)count * vklogic::kVertexFloatCount);
+    float* dst = s_packScratch.data();
+    for (int i = 0; i < count; ++i) {
+        float* v = dst + (size_t)i * vklogic::kVertexFloatCount;
+        v[0] = verts[i * 3 + 0]; v[1] = verts[i * 3 + 1]; v[2] = verts[i * 3 + 2];
+        v[3] = norms[i * 3 + 0]; v[4] = norms[i * 3 + 1]; v[5] = norms[i * 3 + 2];
+        if (colors) {
+            v[6] = colors[i * 3 + 0]; v[7] = colors[i * 3 + 1]; v[8] = colors[i * 3 + 2];
+        } else {
+            v[6] = 1.0f; v[7] = 1.0f; v[8] = 1.0f;
+        }
+    }
+    std::memcpy(slot.mapped, s_packScratch.data(), (size_t)count * vklogic::kVertexStride);
+    slot.vertCount = (uint32_t)count;
+    slot.vertsPtr = verts;
+    slot.normsPtr = norms;
+    slot.colorsPtr = colors;
+    slot.revA = revA;
+    slot.revB = revB;
+    return true;
+}
+
 void VulkanRenderer::appendVertex(float px, float py, float pz, float nx, float ny, float nz,
                                   float r, float g, float b) {
     FrameData& f = frames[currentFrame];
@@ -1242,9 +1324,10 @@ void VulkanRenderer::appendVertex(float px, float py, float pz, float nx, float 
 
 void VulkanRenderer::pushCmd(int pipeline, uint32_t first, uint32_t count, const glm::mat4& mvp,
                              glm::vec3 lightDir, bool lit, glm::vec3 tint, float alpha,
-                             float pointSize) {
+                             float pointSize, uint8_t bufferSrc) {
     DrawCmd c;
     c.pipeline = pipeline;
+    c.bufferSrc = bufferSrc;
     c.first = first;
     c.count = count;
     std::memcpy(c.mvp, glm::value_ptr(mvp), sizeof(c.mvp));
@@ -1534,6 +1617,13 @@ void VulkanRenderer::sceneModel(const float* verts, const float* norms, const fl
     // Защита от повреждённых данных: NaN в вершинах превращается в «невидимую»
     // геометрию, и без проверки это выглядело бы как пропавшая модель.
     if (!std::isfinite(verts[0])) return;
+    const glm::mat4 mvp = sceneViewProj * sceneModelMatrix;
+    StaticMeshSlot& slot = cachedModelFrames[currentFrame];
+    if (uploadStaticSlot(slot, verts, norms, colors, count, g_modelMeshRevision, g_modelColorRevision)) {
+        pushCmd(0, 0, (uint32_t)count, mvp,
+                lightInModelSpace(sceneModelMatrix, sceneLight), sceneLighting, tint, 1.0f, 0.0f, 1);
+        return;
+    }
     const size_t base = frames[currentFrame].cpuVerts.size();
     frames[currentFrame].cpuVerts.resize(base + (size_t)count * vklogic::kVertexFloatCount);
     float* dst = frames[currentFrame].cpuVerts.data() + base;
@@ -1547,9 +1637,8 @@ void VulkanRenderer::sceneModel(const float* verts, const float* norms, const fl
             v[6] = 1.0f; v[7] = 1.0f; v[8] = 1.0f;
         }
     }
-    const glm::mat4 mvp = sceneViewProj * sceneModelMatrix;
     pushCmd(0, (uint32_t)(base / vklogic::kVertexFloatCount), (uint32_t)count, mvp,
-            lightInModelSpace(sceneModelMatrix, sceneLight), sceneLighting, tint, 1.0f, 0.0f);
+            lightInModelSpace(sceneModelMatrix, sceneLight), sceneLighting, tint, 1.0f, 0.0f, 0);
 }
 
 void VulkanRenderer::sceneParticles(const float* positions, const float* colors, int count,
@@ -1595,6 +1684,20 @@ void VulkanRenderer::sceneTriangles(const float* verts, const float* norms, cons
             sceneLighting, tint, alpha, 0.0f);
 }
 
+void VulkanRenderer::sceneCachedTriangles(const float* verts, const float* norms, const float* colors,
+                                          int count, const glm::mat4& modelMatrix, glm::vec3 tint,
+                                          float alpha, uint64_t revision) {
+    if (!inFrame || !verts || !norms || count <= 0) return;
+    StaticMeshSlot& slot = cachedSliceFrames[currentFrame];
+    if (uploadStaticSlot(slot, verts, norms, colors, count, revision, 0)) {
+        pushCmd(0, 0, (uint32_t)count,
+                sceneViewProj * modelMatrix, lightInModelSpace(modelMatrix, sceneLight),
+                sceneLighting, tint, alpha, 0.0f, 2);
+        return;
+    }
+    sceneTriangles(verts, norms, colors, count, modelMatrix, tint, alpha);
+}
+
 void VulkanRenderer::sceneLines(const float* verts, int count, glm::vec3 tint, float alpha,
                                 float width, const glm::mat4& modelMatrix) {
     if (!inFrame || !verts || count <= 0) return;
@@ -1621,16 +1724,25 @@ void VulkanRenderer::flushScene() {
         if (!ensureFrameCapacity(verts)) return;
         std::memcpy(f.mapped, f.cpuVerts.data(), verts * vklogic::kVertexFloatCount * sizeof(float));
     }
-    if (f.cmds.empty() || !f.buffer) return;
+    if (f.cmds.empty()) return;
 
     VkCommandBuffer cb = (VkCommandBuffer)commandBuffers[currentFrame];
-    VkBuffer vbuf = (VkBuffer)f.buffer;
+    VkBuffer boundBuf = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
-    p_vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &offset);
 
     int bound = -1;
     for (const DrawCmd& c : f.cmds) {
         if (c.count == 0) continue;
+        VkBuffer wantBuf = (c.bufferSrc == 1 && cachedModelFrames[currentFrame].buffer)
+                         ? (VkBuffer)cachedModelFrames[currentFrame].buffer
+                         : (c.bufferSrc == 2 && cachedSliceFrames[currentFrame].buffer)
+                         ? (VkBuffer)cachedSliceFrames[currentFrame].buffer
+                         : (VkBuffer)f.buffer;
+        if (!wantBuf) continue;
+        if (wantBuf != boundBuf) {
+            p_vkCmdBindVertexBuffers(cb, 0, 1, &wantBuf, &offset);
+            boundBuf = wantBuf;
+        }
         if (c.pipeline != bound) {
             const VkPipeline pipe = c.pipeline == 0 ? (VkPipeline)graphicsPipeline
                                   : c.pipeline == 1 ? (VkPipeline)particlePipeline
@@ -1899,6 +2011,8 @@ void VulkanRenderer::shutdown() {
     VkDevice dev = (VkDevice)device;
 
     for (int i = 0; i < kFramesInFlight; ++i) {
+        destroyStaticSlot(cachedModelFrames[i]);
+        destroyStaticSlot(cachedSliceFrames[i]);
         FrameData& f = frames[i];
         if (f.mapped) p_vkUnmapMemory(dev, (VkDeviceMemory)f.memory);
         VkBuffer b = (VkBuffer)f.buffer;
@@ -1969,6 +2083,8 @@ void VulkanRenderer::sceneModel(const float*, const float*, const float*, int, g
 void VulkanRenderer::sceneParticles(const float*, const float*, int, float) {}
 void VulkanRenderer::sceneTriangles(const float*, const float*, const float*, int,
                                     const glm::mat4&, glm::vec3, float) {}
+void VulkanRenderer::sceneCachedTriangles(const float*, const float*, const float*, int,
+                                          const glm::mat4&, glm::vec3, float, uint64_t) {}
 void VulkanRenderer::sceneLines(const float*, int, glm::vec3, float, float, const glm::mat4&) {}
 void VulkanRenderer::flushScene() {}
 bool VulkanRenderer::initUiBackend() { return false; }
@@ -1991,9 +2107,13 @@ void VulkanRenderer::cleanupSwapchain() {}
 void VulkanRenderer::destroyPipelines() {}
 bool VulkanRenderer::recreateSwapchain() { return false; }
 bool VulkanRenderer::ensureFrameCapacity(size_t) { return false; }
+bool VulkanRenderer::ensureStaticSlotCapacity(StaticMeshSlot&, size_t) { return false; }
+bool VulkanRenderer::uploadStaticSlot(StaticMeshSlot&, const float*, const float*, const float*,
+                                      int, uint64_t, uint64_t) { return false; }
+void VulkanRenderer::destroyStaticSlot(StaticMeshSlot&) {}
 void VulkanRenderer::appendVertex(float, float, float, float, float, float, float, float, float) {}
 void VulkanRenderer::pushCmd(int, uint32_t, uint32_t, const glm::mat4&, glm::vec3, bool,
-                             glm::vec3, float, float) {}
+                             glm::vec3, float, float, uint8_t) {}
 
 #endif  // AEROS_HAS_VULKAN
 

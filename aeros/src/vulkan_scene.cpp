@@ -16,6 +16,8 @@
 #include "interesting.h"
 #include "scene_geometry.h"
 #include "vulkan_renderer.h"
+#include "camera_benchmark.h"
+#include "phys_sim.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -156,11 +158,16 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
             bool groundEn = false;
             float groundH = 9999.0f;
             float flowTime = -1.0f;
+            uint64_t revision = 0;
         };
         static VkSliceCacheKey vksc;
         static std::vector<float> vkPos, vkNorm, vkCol;
+        const bool benchFreezeFlow = cameraOrbitBench().active && cameraOrbitBench().freezeFlow;
+        const bool inspectFrozen = (physSimStage() == PhysSimStage::InspectReady);
         const float curFlowTime = flowParams.time;
-        const bool animDirty = (!lbmParams.enabled && timeScale > 1e-4f && std::fabs(curFlowTime - vksc.flowTime) >= 0.032f);
+        const bool animDirty = (!lbmParams.enabled && !benchFreezeFlow && !inspectFrozen &&
+                                wakeStrength > 0.001f && timeScale > 1e-4f &&
+                                std::fabs(curFlowTime - vksc.flowTime) >= 0.08f);
         const bool dirty = (vksc.axis != aeroSliceAxis) ||
                            (std::fabs(vksc.pos - aeroSlicePos) > 1e-4f) ||
                            (std::fabs(vksc.sizeScale - aeroSliceSizeScale) > 1e-4f) ||
@@ -208,12 +215,13 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
             vksc.groundEn = aeroGroundEffect;
             vksc.groundH = aeroGroundHeight;
             vksc.flowTime = flowParams.time;
+            ++vksc.revision;
         }
         if (!vkPos.empty()) {
             renderer->sceneSetLighting(false);
-            renderer->sceneTriangles(vkPos.data(), vkNorm.data(), vkCol.data(),
-                                     (int)(vkPos.size() / 3), frame.model, glm::vec3(1.0f),
-                                     glm::clamp(aeroSliceAlpha, 0.1f, 1.0f));
+            renderer->sceneCachedTriangles(vkPos.data(), vkNorm.data(), vkCol.data(),
+                                           (int)(vkPos.size() / 3), frame.model, glm::vec3(1.0f),
+                                           glm::clamp(aeroSliceAlpha, 0.1f, 1.0f), vksc.revision);
             renderer->sceneSetLighting(lightingEnabled);
         }
         if (aeroSliceShowOutline) {
@@ -238,7 +246,22 @@ void buildVulkanScene(IRenderer* renderer, const VulkanSceneFrame& frame) {
 
     if (aeroVolumetricEnabled || aeroShowVortexTubes || aeroShowStreaklines || aeroShowAeroAcoustic) {
         static std::vector<float> vkSmokePos, vkSmokeCol, vkVortexVerts, vkStreakVerts, vkAcoustPos, vkAcoustCol;
-        buildInterestingRenderBuffers(vkSmokePos, vkSmokeCol, vkVortexVerts, vkStreakVerts, vkAcoustPos, vkAcoustCol);
+        static float s_lastIntFlowTime = -1.0f;
+        static int s_lastIntStep = -999;
+        static int s_lastIntFlags = -1;
+        static bool s_hasIntCache = false;
+        const int intFlags = (aeroVolumetricEnabled ? 1 : 0) | (aeroShowVortexTubes ? 2 : 0) |
+                             (aeroShowStreaklines ? 4 : 0) | (aeroShowAeroAcoustic ? 8 : 0);
+        const int curStep = lbmInitialized ? lbmCurrentStep : -1;
+        const bool benchFreeze = cameraOrbitBench().active && cameraOrbitBench().freezeFlow;
+        if (!s_hasIntCache || s_lastIntFlags != intFlags || s_lastIntStep != curStep ||
+            (!benchFreeze && std::fabs(flowParams.time - s_lastIntFlowTime) > 1e-4f)) {
+            buildInterestingRenderBuffers(vkSmokePos, vkSmokeCol, vkVortexVerts, vkStreakVerts, vkAcoustPos, vkAcoustCol);
+            s_lastIntFlowTime = flowParams.time;
+            s_lastIntStep = curStep;
+            s_lastIntFlags = intFlags;
+            s_hasIntCache = true;
+        }
         const glm::mat4 worldIdentity(1.0f);
         if (!vkVortexVerts.empty()) {
             renderer->sceneLines(vkVortexVerts.data(), (int)(vkVortexVerts.size() / 6), glm::vec3(1.0f),

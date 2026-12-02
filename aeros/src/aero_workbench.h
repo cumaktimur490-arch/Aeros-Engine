@@ -280,10 +280,17 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
         lbmActivateWithPrecompute(8);
         if (showStreamlines) computeStreamlines();
         updateVertexColors();
-    } else if (lbmParams.enabled && !lbmInitialized && !g_vertices.empty()) {
-        lbmActivateWithPrecompute(8);
-        if (showStreamlines) computeStreamlines();
-        updateVertexColors();
+    } else if (lbmParams.enabled && !lbmInitialized && !g_vertices.empty() &&
+               !g_voxelDialogPending && g_voxelBuildError.empty()) {
+        static const float* s_lastAutoInitVertPtr = nullptr;
+        static int s_lastAutoInitCount = -1;
+        if (s_lastAutoInitVertPtr != g_vertices.data() || s_lastAutoInitCount != modelVertexCount) {
+            s_lastAutoInitVertPtr = g_vertices.data();
+            s_lastAutoInitCount = modelVertexCount;
+            lbmActivateWithPrecompute(8);
+            if (showStreamlines) computeStreamlines();
+            updateVertexColors();
+        }
     }
 
     bool prevPressure = showPressure;

@@ -111,6 +111,7 @@ struct LBMFieldState {
 
 static LBMFieldState s_workerState;
 static LBMFieldState s_readySnap;
+static LBMFieldState s_recycleSnap;
 static std::mutex s_snapMtx;
 static std::mutex s_asyncMtx;
 static std::condition_variable s_asyncCV;
@@ -3606,6 +3607,7 @@ void lbmStopAsyncWorker() {
     {
         std::lock_guard<std::mutex> lk(s_snapMtx);
         s_readySnap = LBMFieldState{};
+        s_recycleSnap = LBMFieldState{};
     }
     s_asyncPendingSteps = 0;
 }
@@ -3646,6 +3648,12 @@ static void lbmStartAsyncWorkerIfNeeded() {
             s_workerState.valid = true;
 
             LBMFieldState snap;
+            {
+                std::lock_guard<std::mutex> lk(s_snapMtx);
+                if (s_recycleSnap.valid || !s_recycleSnap.rho.empty()) {
+                    std::swap(snap, s_recycleSnap);
+                }
+            }
             snap.rho = s_workerState.rho;
             snap.ux = s_workerState.ux;
             snap.uy = s_workerState.uy;
@@ -3712,6 +3720,9 @@ void updateLBM(float deltaTime, int forceSteps) {
         if (snap.valid) {
             applyFieldBuffersToGlobals(snap);
             if (lbmParams.autoStopOnCd) lbmEvaluateAutoStopCd();
+            snap.valid = false;
+            std::lock_guard<std::mutex> lk(s_snapMtx);
+            std::swap(s_recycleSnap, snap);
         }
     }
 
