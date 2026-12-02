@@ -1,9 +1,9 @@
 #pragma once
 #define AEROS_VERSION_MAJOR 1
-#define AEROS_VERSION_MINOR 48
+#define AEROS_VERSION_MINOR 49
 #define AEROS_VERSION_PATCH 0
-#define AEROS_VERSION_STRING "1.48.0"
-#define AEROS_VERSION_FULL   "Aeros Engine 1.48.0"
+#define AEROS_VERSION_STRING "1.49.0"
+#define AEROS_VERSION_FULL   "Aeros Engine 1.49.0"
 #define AEROS_APP_NAME       "Aeros Engine"
 #define AEROS_APP_PUBLISHER  "GoGonam AoS."
 #define AEROS_APP_URL        "https://github.com/cumaktimur490-arch/Aeros-Engine"

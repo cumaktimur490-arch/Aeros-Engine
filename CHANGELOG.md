@@ -5,6 +5,17 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.49.0] - 2026-11-22
+
+### Новое — Бенчмарк орбиты камеры и устранение узких мест рендерера (OpenGL / Vulkan / LBM)
+
+- **Оптимизация рендеринга и устранение покадровых лагов (`vulkan_renderer.{h,cpp}`, `vulkan_scene.cpp`, `gl_utils.cpp`, `main.cpp`, `aero_workbench.h`, `lbm.cpp`):**
+  - **Vulkan (`VulkanRenderer`):** добавлено двубуферизованное кэширование статической геометрии модели (`cachedModelFrames`) и CFD-среза (`cachedSliceFrames`) по ревизиям (`g_modelMeshRevision`, `g_modelColorRevision`), устранена покадровая перепаковка и копирование мегабайт вершин с CPU на GPU при вращении камеры.
+  - **OpenGL и CFD-срез (`gl_utils.cpp`, `main.cpp`):** `renderCFDSliceGL` синхронизирован с `flowParams.time` (учитывает заморозку потока, не перестраивает 128×128 сетку без вихревого следа); `renderCFDSliceGpuGL` переведён на OpenMP-подготовку буферов, переиспользование векторов, `glTexSubImage3D` и троттлинг загрузки 3D-текстуры; `createSlicePlane` и `renderInterestingGL` кэшируют VBO; uniform-локации шейдеров кэшируются вместо покадрового `glGetUniformLocation`.
+  - **LBM (`lbm.cpp`, `aero_workbench.h`):** переиспользование снимка `s_recycleSnap` в фоновом потоке LBM без перевыделения 12 массивов на каждой пачке шагов; устранена повторная попытка автоинициализации LBM каждый кадр при ошибке бюджета памяти.
+- **Бенчмарк 3D-орбиты камеры (`camera_benchmark.h`, `main.cpp`, `ui.cpp`, `cae_ui.h`, `cae_ui_headless.cpp`):**
+  - Плавный облет вокруг модели с заморозкой потока и физики по умолчанию, пропуском прогревочных кадров, статистикой FPS/времени кадра (`avg`, `min`, `max`, `p95`, `1% low`) и экспортом в `aeros_cam_bench.csv` (CLI `--cam-bench*`, меню `Вид`, панель «Производительность»).
+
 ## [1.48.0] - 2026-11-22
 
 ### Новое — Физическая достоверность LBM/FSI, гибридный CUDA FP16 + dual-stream и чистый инженерный интерфейс
