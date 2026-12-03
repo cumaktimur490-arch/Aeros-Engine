@@ -39,6 +39,14 @@
 // =====================================================
 
 #include <cmath>
+#include <chrono>
+
+// Монотонное время от старта (секунды) без привязки к GLFW/окну.
+inline double aerosWallTimeSec() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    const auto dt = std::chrono::steady_clock::now() - t0;
+    return std::chrono::duration<double>(dt).count();
+}
 
 struct PhysClock {
     // ---------- настройки (сохраняются в aeros_settings.ini) ----------

@@ -183,11 +183,13 @@ jobs:
         run: |
           set -e
           fail=0
-          for f in *.cpp; do
+          for f in *.cpp lbm/*.cpp fem/*.cpp; do
+            [ -f "$f" ] || continue
             case "$f" in
-              kernel.cu|cuda_stub.cpp) echo "пропуск $f (CUDA)"; continue ;;
+              cuda_stub.cpp) echo "пропуск $f (CUDA)"; continue ;;
             esac
             echo "== $f"
+            mkdir -p "/tmp/err_$(dirname "$f")"
             if ! g++ -std=c++17 -fsyntax-only -Wall -Wextra -Wno-unused-parameter \
                  -I. -Iimgui -I../../libs/glm -I../../libs/glad/include \
                  -I../../libs/glfw/include "$f" 2> "/tmp/err_$f"; then

@@ -81,7 +81,13 @@ SOURCES = \
  $(SRCDIR)/ui.cpp \
  $(SRCDIR)/atmosphere.cpp \
  $(SRCDIR)/test_mode.cpp \
- $(SRCDIR)/lbm.cpp \
+ $(SRCDIR)/lbm/lbm_colormaps.cpp \
+ $(SRCDIR)/lbm/lbm_sampling.cpp \
+ $(SRCDIR)/lbm/lbm_forces.cpp \
+ $(SRCDIR)/lbm/lbm_worker.cpp \
+ $(SRCDIR)/lbm/lbm_solver.cpp \
+ $(SRCDIR)/fem/fem_assembly.cpp \
+ $(SRCDIR)/fem/fem_solver.cpp \
  $(SRCDIR)/thermal_lbm.cpp \
  $(SRCDIR)/lang.cpp \
  $(SRCDIR)/fsr.cpp \
@@ -111,7 +117,7 @@ LUA_C_NAMES = lapi lauxlib lbaselib lcode lcorolib lctype ldblib ldebug ldo ldum
 LUA_OBJS = $(LUA_C_NAMES:%=$(OBJDIR)/lua/%.o)
 
 ifeq ($(CUDA_AVAILABLE),yes)
- SOURCES += $(SRCDIR)/kernel.cu
+ SOURCES += $(SRCDIR)/cuda/cuda_runtime.cu $(SRCDIR)/cuda/cuda_particles.cu $(SRCDIR)/cuda/cuda_lbm.cu
 else
  SOURCES += $(SRCDIR)/cuda_stub.cpp
 endif
@@ -152,7 +158,7 @@ $(OBJDIR)/lua/%.o: $(LIBDIR)/lua/%.c | $(OBJDIR)
 	@echo "[CC Lua] $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
-$(OBJDIR)/kernel.o: $(SRCDIR)/kernel.cu | $(OBJDIR)
+$(OBJDIR)/%.o: %.cu | $(OBJDIR)
 	@mkdir -p $(dir $@)
 	@echo "[NVCC] $<"
 	@$(NVCC) $(NVCC_FLAGS) -c $< -o $@

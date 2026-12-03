@@ -261,11 +261,17 @@ add_library(aeros_geom STATIC
 )
 target_link_libraries(aeros_geom PUBLIC aeros_core PRIVATE aeros_common_opts)
 
-# --- Слой 3: Физика (LBM CPU/CUDA, теплоперенос, вокселизация, поле, предсимуляция, шлирен/скачки) ---
+# --- Слой 3: Физика (LBM CPU/CUDA, теплоперенос, МКЭ, вокселизация, поле, предсимуляция, шлирен/скачки) ---
 set(AEROS_PHYSICS_SOURCES
  src/voxel_grid.cpp
  src/flow_field.cpp
- src/lbm.cpp
+ src/lbm/lbm_colormaps.cpp
+ src/lbm/lbm_sampling.cpp
+ src/lbm/lbm_forces.cpp
+ src/lbm/lbm_worker.cpp
+ src/lbm/lbm_solver.cpp
+ src/fem/fem_assembly.cpp
+ src/fem/fem_solver.cpp
  src/thermal_lbm.cpp
  src/phys_sim.cpp
  src/timelapse.cpp
@@ -275,16 +281,15 @@ set(AEROS_PHYSICS_SOURCES
 if(AEROS_CPU_ONLY)
  list(APPEND AEROS_PHYSICS_SOURCES src/cuda_stub.cpp)
 else()
- list(APPEND AEROS_PHYSICS_SOURCES src/kernel.cu)
+ list(APPEND AEROS_PHYSICS_SOURCES
+  src/cuda/cuda_runtime.cu
+  src/cuda/cuda_particles.cu
+  src/cuda/cuda_lbm.cu
+ )
 endif()
 
 add_library(aeros_physics STATIC ${AEROS_PHYSICS_SOURCES})
 target_link_libraries(aeros_physics PUBLIC aeros_geom aeros_core PRIVATE aeros_common_opts)
-# Временно ради glfwGetTime() в flow_field.cpp (будет вынесено в aeros_core в Фазе 2)
-target_include_directories(aeros_physics PRIVATE ${LIBDIR}/glfw/include)
-if(GLFW3_FOUND)
- target_include_directories(aeros_physics PRIVATE ${GLFW3_INCLUDE_DIRS})
-endif()
 
 # --- Слой 4: Графика и сцена (OpenGL, Vulkan, FSR, FrameGen, силы/линии тока/модель) ---
 add_library(aeros_render STATIC

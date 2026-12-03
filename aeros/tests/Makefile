@@ -28,6 +28,10 @@ CXXFLAGS := -std=c++17 -O1 -fopenmp -Wall -Wextra -Wno-unused-parameter $(INC) $
 
 COMMON := $(SRC)/globals.cpp $(SRC)/debug_log.cpp
 
+LBM_SRCS := $(SRC)/lbm/lbm_colormaps.cpp $(SRC)/lbm/lbm_sampling.cpp \
+            $(SRC)/lbm/lbm_forces.cpp $(SRC)/lbm/lbm_worker.cpp $(SRC)/lbm/lbm_solver.cpp
+FEM_SRCS := $(SRC)/fem/fem_assembly.cpp $(SRC)/fem/fem_solver.cpp
+
 IMGUI := $(SRC)/imgui
 
 .PHONY: all bench timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim clean
@@ -39,7 +43,7 @@ timelapse:
 	/tmp/aeros-test-timelapse
 
 lbm:
-	g++ $(CXXFLAGS) lbm_physics_headless.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
+	g++ $(CXXFLAGS) lbm_physics_headless.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
 	    $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-lbm -pthread
 	/tmp/aeros-test-lbm
@@ -59,11 +63,10 @@ settings:
 	    $(IMGUI)/imgui_tables.cpp -o /tmp/aeros-test-settings -pthread
 	/tmp/aeros-test-settings
 
-# CAD/CAE-модули (study.h, fem_mesh.h, fem_solver.h, results_view.h, ui_layout.h)
-# намеренно header-only и не тянут OpenGL/GLFW/ImGui, поэтому тест линкуется без
-# единого .cpp движка: проверяются сами расчёты, а не обвязка.
+# CAD/CAE-модули (study.h, fem_mesh.h, fem_solver.h, results_view.h, ui_layout.h):
+# собираются с реализацией решателя МКЭ (fem_assembly.cpp, fem_solver.cpp) и не тянут OpenGL/GLFW/ImGui.
 fem:
-	g++ $(CXXFLAGS) fem_headless.cpp -o /tmp/aeros-test-fem
+	g++ $(CXXFLAGS) fem_headless.cpp $(FEM_SRCS) -o /tmp/aeros-test-fem
 	/tmp/aeros-test-fem
 
 # Оболочка CAD/CAE (cae_ui.h, ui_dock.h, ui_layout.h) собирается с НАСТОЯЩИМ ядром
@@ -75,7 +78,7 @@ fem:
 ui:
 	g++ $(CXXFLAGS) -I$(IMGUI) cae_ui_headless.cpp \
 	    $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_widgets.cpp \
-	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(SRC)/timelapse.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp \
+	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(FEM_SRCS) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp \
 	    -o /tmp/aeros-test-ui -pthread
 	/tmp/aeros-test-ui
@@ -119,7 +122,7 @@ hotkeys:
 # прогонов LBM на сетках до 56^3. В `all` входит, потому что именно он ловит
 # деградацию физики, которую остальные проверки не видят.
 validate:
-	g++ $(CXXFLAGS) validation_headless.cpp $(SRC)/interesting.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
+	g++ $(CXXFLAGS) validation_headless.cpp $(SRC)/interesting.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
 	    $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-validate -pthread
 	/tmp/aeros-test-validate
@@ -130,20 +133,20 @@ validate:
 # Теплоперенос и плавучесть (v1.37.0): D3Q7, точные решения и порог
 # Рэлея–Бенара. Собирается вместе с модулем thermal_lbm.cpp.
 thermal:
-	g++ $(CXXFLAGS) thermal_headless.cpp $(SRC)/thermal_lbm.cpp $(SRC)/lbm.cpp $(SRC)/flow_field.cpp \
+	g++ $(CXXFLAGS) thermal_headless.cpp $(SRC)/thermal_lbm.cpp $(LBM_SRCS) $(SRC)/flow_field.cpp \
 	    $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-thermal -pthread
 	/tmp/aeros-test-thermal
 
 # Стенд производительности (не проверка, поэтому не в run-suites.sh).
 bench:
-	g++ $(CXXFLAGS) -O3 -march=native bench_lbm.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp \
+	g++ $(CXXFLAGS) -O3 -march=native bench_lbm.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-bench-lbm -pthread
 	/tmp/aeros-bench-lbm
 
 physref:
-	g++ $(CXXFLAGS) physics_ref_headless.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
+	g++ $(CXXFLAGS) physics_ref_headless.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp $(SRC)/flow_field.cpp \
 	    $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-physref -pthread
 	/tmp/aeros-test-physref
@@ -170,7 +173,7 @@ stl:
 startup:
 	g++ $(CXXFLAGS) -I$(IMGUI) start_screen_headless.cpp \
 	    $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_widgets.cpp \
-	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(SRC)/timelapse.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp \
+	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp \
 	    -o /tmp/aeros-test-startup -pthread
 	/tmp/aeros-test-startup
@@ -183,7 +186,7 @@ vulkan:
 	/tmp/aeros-test-vulkan
 
 physsim:
-	g++ $(CXXFLAGS) phys_sim_headless.cpp $(SRC)/phys_sim.cpp $(SRC)/lbm.cpp $(SRC)/thermal_lbm.cpp \
+	g++ $(CXXFLAGS) phys_sim_headless.cpp $(SRC)/phys_sim.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-physsim -pthread
 	/tmp/aeros-test-physsim

@@ -142,7 +142,8 @@ int main(int argc, char** argv) {
     // Первый аргумент — каталог src; запускается из aeros/tests.
     std::vector<std::string> files = {
         "ui.cpp", "cae_ui.h", "start_screen.h", "demo_geometry.h", "recent_files.h",
-        "main.cpp", "results_view.h", "ui_dock.h", "fem_solver.h", "lang.cpp",
+        "main.cpp", "results_view.h", "ui_dock.h", "fem_solver.h",
+        "fem/fem_assembly.cpp", "fem/fem_solver.cpp", "lang.cpp",
         "settings_table.inc", "help_ui.h",
     };
 

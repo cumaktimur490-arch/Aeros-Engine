@@ -1,7 +1,3 @@
-#ifndef GLFW_INCLUDE_NONE
-#define GLFW_INCLUDE_NONE
-#endif
-#include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -12,6 +8,7 @@
 #include "flow_field.h"
 #include "atmosphere.h"
 #include "lbm.h"
+#include "phys_clock.h"
 
 // =====================================================
 // FlowParams — v1.19.0 Physics Logic Fix — полный аудит
@@ -72,7 +69,7 @@ void updateFlowParams() {
 
     flowParams.timeScale = std::isfinite(timeScale) && timeScale > 0 ? timeScale : 1.0f;
     if (flowParams.timeScale > 10.0f) flowParams.timeScale = 10.0f;
-    flowParams.time = (float)glfwGetTime() * flowParams.timeScale;
+    flowParams.time = (float)aerosWallTimeSec() * flowParams.timeScale;
     if (!std::isfinite(flowParams.time) || flowParams.time < 0) flowParams.time = 0.0f;
     flowParams.strouhal = std::isfinite(strouhal) && strouhal > 0 ? strouhal : 0.2f;
     if (flowParams.strouhal > 1.0f) flowParams.strouhal = 1.0f;

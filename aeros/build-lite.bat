@@ -159,7 +159,19 @@ cl /c !CXXFLAGS! src\ui.cpp /Fo:bin\ui.obj
 if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\test_mode.cpp /Fo:bin\test_mode.obj
 if !errorlevel! neq 0 exit /b 1
-cl /c !CXXFLAGS! src\lbm.cpp /Fo:bin\lbm.obj
+cl /c !CXXFLAGS! src\lbm\lbm_colormaps.cpp /Fo:bin\lbm_colormaps.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\lbm\lbm_sampling.cpp /Fo:bin\lbm_sampling.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\lbm\lbm_forces.cpp /Fo:bin\lbm_forces.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\lbm\lbm_worker.cpp /Fo:bin\lbm_worker.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\lbm\lbm_solver.cpp /Fo:bin\lbm_solver.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\fem\fem_assembly.cpp /Fo:bin\fem_assembly.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\fem\fem_solver.cpp /Fo:bin\fem_solver.obj
 if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\thermal_lbm.cpp /Fo:bin\thermal_lbm.obj
 if !errorlevel! neq 0 exit /b 1
@@ -213,7 +225,10 @@ echo [Aeros Lite] Linking Lite (no LTCG, small binary)...
 link /OUT:bin\main-lite-%OUT_ARCH%.exe ^
  bin\main.obj bin\globals.obj bin\input.obj bin\gl_utils.obj bin\stl_loader.obj ^
  bin\voxel_grid.obj bin\flow_field.obj bin\streamlines.obj ^
- bin\forces.obj bin\model.obj bin\ui.obj bin\atmosphere.obj bin\test_mode.obj bin\lbm.obj bin\thermal_lbm.obj bin\lang.obj bin\fsr.obj bin\framegen.obj bin\interesting.obj bin\vulkan_renderer.obj bin\vulkan_scene.obj bin\lite_config.obj bin\cuda_stub.obj bin\debug_log.obj bin\timelapse.obj bin\phys_sim.obj bin\glad.obj ^
+ bin\forces.obj bin\model.obj bin\ui.obj bin\atmosphere.obj bin\test_mode.obj ^
+ bin\lbm_colormaps.obj bin\lbm_sampling.obj bin\lbm_forces.obj bin\lbm_worker.obj bin\lbm_solver.obj ^
+ bin\fem_assembly.obj bin\fem_solver.obj ^
+ bin\thermal_lbm.obj bin\lang.obj bin\fsr.obj bin\framegen.obj bin\interesting.obj bin\vulkan_renderer.obj bin\vulkan_scene.obj bin\lite_config.obj bin\cuda_stub.obj bin\debug_log.obj bin\timelapse.obj bin\phys_sim.obj bin\glad.obj ^
  bin\imgui.obj bin\imgui_draw.obj bin\imgui_tables.obj bin\imgui_widgets.obj ^
  bin\imgui_impl_glfw.obj bin\imgui_impl_opengl3.obj bin\imgui_impl_vulkan.obj ^
  bin\aeros_ui.obj bin\aeros_ui_lua.obj bin\lua54.lib !ICON_RES! ^
