@@ -146,8 +146,8 @@ if(AEROS_DOWNLOAD_DEPS)
 endif()
 
 # =====================================================
-# Послойная модульная сборка (Фаза 1):
-#   aeros_core -> aeros_geom -> aeros_physics -> aeros_render -> aeros_ui -> aeros-engine
+# Послойная модульная сборка (Фаза 1 -> Фаза 3):
+#   aeros_core -> aeros_geom -> aeros_physics -> aeros_viz -> aeros_render -> aeros_ui -> aeros-engine
 #   + отдельные статические библиотеки вендоринга (Lua, GLAD, ImGui, aeros_ui_lua)
 # =====================================================
 
@@ -261,7 +261,7 @@ add_library(aeros_geom STATIC
 )
 target_link_libraries(aeros_geom PUBLIC aeros_core PRIVATE aeros_common_opts)
 
-# --- Слой 3: Физика (LBM CPU/CUDA, теплоперенос, МКЭ, вокселизация, поле, предсимуляция, шлирен/скачки) ---
+# --- Слой 3: Физика (LBM CPU/CUDA, теплоперенос, МКЭ, вокселизация, поле, предсимуляция) ---
 set(AEROS_PHYSICS_SOURCES
  src/voxel_grid.cpp
  src/flow_field.cpp
@@ -276,7 +276,6 @@ set(AEROS_PHYSICS_SOURCES
  src/phys_sim.cpp
  src/timelapse.cpp
  src/benchmark.cpp
- src/interesting.cpp
 )
 if(AEROS_CPU_ONLY)
  list(APPEND AEROS_PHYSICS_SOURCES src/cuda_stub.cpp)
@@ -291,11 +290,17 @@ endif()
 add_library(aeros_physics STATIC ${AEROS_PHYSICS_SOURCES})
 target_link_libraries(aeros_physics PUBLIC aeros_geom aeros_core PRIVATE aeros_common_opts)
 
-# --- Слой 4: Графика и сцена (OpenGL, Vulkan, FSR, FrameGen, силы/линии тока/модель) ---
-add_library(aeros_render STATIC
+# --- Слой 3.5: Постобработка и визуализация (без GL/GLFW/Vulkan/ImGui — Фаза 3) ---
+add_library(aeros_viz STATIC
+ src/interesting.cpp
  src/forces.cpp
  src/streamlines.cpp
  src/model.cpp
+)
+target_link_libraries(aeros_viz PUBLIC aeros_physics aeros_geom aeros_core PRIVATE aeros_common_opts)
+
+# --- Слой 4: Графика и сцена (OpenGL, Vulkan, FSR, FrameGen) ---
+add_library(aeros_render STATIC
  src/gl_utils.cpp
  src/fsr.cpp
  src/framegen.cpp
@@ -303,9 +308,11 @@ add_library(aeros_render STATIC
  src/vulkan_scene.cpp
 )
 target_link_libraries(aeros_render
- PUBLIC aeros_physics aeros_geom aeros_core aeros_glad aeros_imgui
+ PUBLIC aeros_viz aeros_physics aeros_geom aeros_core aeros_glad aeros_imgui
  PRIVATE aeros_gfx_opts
 )
+# Цикл статических библиотек aeros_viz <-> aeros_render (render_backend.h)
+set_target_properties(aeros_render PROPERTIES LINK_INTERFACE_MULTIPLICITY 2)
 if(VULKAN_FOUND)
  target_link_libraries(aeros_render PRIVATE ${Vulkan_LIBRARIES})
 endif()
@@ -317,7 +324,7 @@ add_library(aeros_ui STATIC
  src/test_mode.cpp
 )
 target_link_libraries(aeros_ui
- PUBLIC aeros_render aeros_physics aeros_geom aeros_core aeros_imgui aeros_ui_lua
+ PUBLIC aeros_render aeros_viz aeros_physics aeros_geom aeros_core aeros_imgui aeros_ui_lua
  PRIVATE aeros_gfx_opts
 )
 
@@ -343,6 +350,7 @@ endif()
 target_link_libraries(aeros-engine PRIVATE
  aeros_ui
  aeros_render
+ aeros_viz
  aeros_physics
  aeros_geom
  aeros_core

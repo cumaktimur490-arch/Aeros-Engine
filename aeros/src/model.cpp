@@ -1,4 +1,3 @@
-#include <glad/glad.h>
 #include <glm/glm.hpp>
 
 #include <iostream>
@@ -8,16 +7,14 @@
 #include <chrono>
 
 #include "globals.h"
-#include "render_mode.h"
+#include "render_backend.h"
 #include "debug_log.h"   // v1.25.0 — журнал отладки
 #include "stl_loader.h"
-#include "gl_utils.h"
 #include "voxel_grid.h"
 #include "streamlines.h"
 #include "forces.h"
 #include "model.h"
 #include "demo_geometry.h"   // v1.34.0 — демо-тела главного меню
-#include "voxel_grid.h"      // v1.36.0 — статус вокселизации (g_voxelBuildError)
 #include "lbm.h"
 #include "atmosphere.h"
 #include "flow_field.h"
@@ -128,24 +125,10 @@ static bool applyLoadedGeometry(std::vector<float>& vertices, std::vector<float>
     yaw = glm::degrees(atan2f(cameraFront.z, cameraFront.x));
     pitch = glm::degrees(asinf(glm::clamp(cameraFront.y, -0.99f, 0.99f)));
 
-    // VAO
+    // VAO / GPU mesh upload
     // v1.33.0 — в Vulkan-режиме контекста OpenGL нет: геометрия остаётся в
     // g_vertices/g_normals, оттуда её берёт Vulkan-бэкенд.
-    if (glBackendActive()) {
-    if (modelVAO == 0) glGenVertexArrays(1, &modelVAO);
-    if (modelVBO_vertices == 0) glGenBuffers(1, &modelVBO_vertices);
-    if (modelVBO_normals == 0) glGenBuffers(1, &modelVBO_normals);
-    glBindVertexArray(modelVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, modelVBO_vertices);
-    glBufferData(GL_ARRAY_BUFFER, vertices.size()*sizeof(float), vertices.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, modelVBO_normals);
-    glBufferData(GL_ARRAY_BUFFER, normals.size()*sizeof(float), normals.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
-    glEnableVertexAttribArray(1);
-    glBindVertexArray(0);
-    }
+    renderUploadModelMesh(vertices, normals);
     modelVertexCount = (int)(vertices.size() / 3);
     ++g_modelMeshRevision;
     ++g_modelColorRevision;
@@ -160,12 +143,7 @@ static bool applyLoadedGeometry(std::vector<float>& vertices, std::vector<float>
 
     // v1.33.0 — VAO земли/сетки/габарита/осей нужны только OpenGL-ветке.
     // Vulkan строит ту же геометрию сам (vulkan_scene.cpp, scene_geometry.h).
-    if (glBackendActive()) {
-        createBoundingBoxVAO();
-        createAxesVAO(maxDim * 0.6f);
-        createGroundPlane(maxDim * 5.0f);
-        createGrid(maxDim * 5.0f, 20);
-    }
+    renderRebuildSceneHelpers(maxDim);
 
     // Сбрасываем старое состояние решателей от предыдущей модели: иначе при
     // ошибке вокселизации новой модели или выключенном LBM оставались бы

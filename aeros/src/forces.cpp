@@ -1,4 +1,3 @@
-#include <glad/glad.h>
 #include <glm/glm.hpp>
 
 #include <cmath>
@@ -7,7 +6,7 @@
 #include <iostream>
 
 #include "globals.h"
-#include "render_mode.h"
+#include "render_backend.h"
 #include "cuda_api.h"
 #include "debug_log.h"   // v1.25.0 — журнал отладки
 #include "flow_field.h"
@@ -37,36 +36,9 @@ static std::vector<float> s_cpPerVertex;
 // отображения полей МКЭ: см. cae_ui.h).
 bool caeColorOverride = false;
 
-static size_t s_colorVboBytes = 0;
-
 void uploadVertexColorsToGPU() {
     ++g_modelColorRevision;
-    if (!glBackendActive()) return;   // v1.33.0 — Vulkan читает g_vertexColors сам
-    int numVerts = (int)(g_vertices.size() / 3);
-    if (numVerts == 0 || modelVAO == 0) return;
-    if (g_vertexColors.size() != (size_t)numVerts * 3) return;
-    const size_t needBytes = g_vertexColors.size() * sizeof(float);
-    if (modelVBO_colors == 0) {
-        glGenBuffers(1, &modelVBO_colors);
-        glBindVertexArray(modelVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
-        glBufferData(GL_ARRAY_BUFFER, needBytes, g_vertexColors.data(), GL_DYNAMIC_DRAW);
-        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
-        glEnableVertexAttribArray(2);
-        glBindVertexArray(0);
-        s_colorVboBytes = needBytes;
-    } else if (needBytes != s_colorVboBytes) {
-        glBindVertexArray(modelVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
-        glBufferData(GL_ARRAY_BUFFER, needBytes, g_vertexColors.data(), GL_DYNAMIC_DRAW);
-        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
-        glEnableVertexAttribArray(2);
-        glBindVertexArray(0);
-        s_colorVboBytes = needBytes;
-    } else {
-        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, needBytes, g_vertexColors.data());
-    }
+    renderUploadModelColors(g_vertexColors);
 }
 
 // v1.34.0 — давление у стенки берётся не в самой вершине, а в первой жидкой
@@ -767,13 +739,5 @@ void updateLiftDragArrows() {
     }
     // v1.33.0 — VBO стрелок нужен только OpenGL-ветке; Vulkan собирает те же
     // стрелки из centerOfPressure/dragVector/liftVector (scene_geometry.h).
-    if (!glBackendActive()) return;
-    if (liftDragVAO == 0) glGenVertexArrays(1, &liftDragVAO);
-    if (liftDragVBO == 0) glGenBuffers(1, &liftDragVBO);
-    glBindVertexArray(liftDragVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, liftDragVBO);
-    glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float), verts.empty()?nullptr:verts.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-    glBindVertexArray(0);
+    renderUploadLiftDragArrows(verts);
 }

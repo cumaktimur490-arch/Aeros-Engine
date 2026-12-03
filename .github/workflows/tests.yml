@@ -176,6 +176,21 @@ jobs:
         # лог из отчёта о проверке не всегда возможно.
         run: ../tests/run-suites.sh
 
+      - name: Проверка изоляции слоёв (без GL/GLFW/Vulkan/ImGui)
+        working-directory: aeros/src
+        run: |
+          set -e
+          for f in \
+            debug_log.cpp atmosphere.cpp globals.cpp lite_config.cpp \
+            stl_loader.cpp \
+            voxel_grid.cpp flow_field.cpp thermal_lbm.cpp phys_sim.cpp timelapse.cpp benchmark.cpp cuda_stub.cpp \
+            lbm/*.cpp fem/*.cpp \
+            interesting.cpp forces.cpp streamlines.cpp model.cpp; do
+            echo "== layer-isolated $f"
+            g++ -std=c++17 -fsyntax-only -Wall -Wextra -Wno-unused-parameter \
+                -DCPU_ONLY -DLINUX -I. -I../../libs/glm "$f"
+          done
+
       - name: Компиляция всех единиц трансляции (без линковки)
         working-directory: aeros/src
         # Линковка в CI невозможна: нет GL/GLFW. Проверяем, что каждая .cpp

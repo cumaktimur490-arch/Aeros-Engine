@@ -1,4 +1,3 @@
-#include <glad/glad.h>
 #include <glm/glm.hpp>
 
 #include <cmath>
@@ -9,7 +8,7 @@
 
 #include "version.h"   // v1.36.0 — версия в журнале из одного места
 #include "globals.h"
-#include "render_mode.h"
+#include "render_backend.h"
 #include "flow_field.h"
 #include "voxel_grid.h"
 #include "streamlines.h"
@@ -459,17 +458,5 @@ void computeStreamlines() {
 
     // v1.33.0 — VBO линий тока нужен только OpenGL-ветке (Vulkan читает
     // streamlineCpuVerts).
-    if (glBackendActive()) {
-    if (streamlineVAO == 0) glGenVertexArrays(1, &streamlineVAO);
-    if (streamlineVBO == 0) glGenBuffers(1, &streamlineVBO);
-    glBindVertexArray(streamlineVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, streamlineVBO);
-    glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float),
-                 verts.empty()?nullptr:verts.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6*sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6*sizeof(float), (void*)(3*sizeof(float)));
-    glEnableVertexAttribArray(1);
-    glBindVertexArray(0);
-    }
+    renderUploadStreamlines(verts);
 }

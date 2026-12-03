@@ -996,6 +996,8 @@ void renderInterestingGL(unsigned int particleShaderProgram,
     }
 }
 
+static size_t s_colorVboBytes = 0;
+
 void cleanupGLResources() {
     // v1.9.0: check if context is current before deleting
     auto safeDeleteVAO = [](unsigned int& vao) {
@@ -1040,4 +1042,131 @@ void cleanupGLResources() {
     obstacleIndexCount = 0;
     groundIndexCount = 0;
     streamlineVertexCount = 0;
+    s_colorVboBytes = 0;
+}
+
+// =====================================================
+// OpenGL renderer (обёртка над OpenGL-веткой отрисовки)
+// =====================================================
+bool OpenGLRenderer::init(GLFWwindow* window, const RendererConfig& cfg) {
+    (void)cfg;
+    win = window;
+    initialized = true;
+    std::cout << "[Renderer] OpenGL инициализирован — " << getAPIName() << std::endl;
+    return true;
+}
+void OpenGLRenderer::shutdown() { initialized = false; }
+bool OpenGLRenderer::beginFrame() { return true; }
+void OpenGLRenderer::endFrame() { return; }
+void OpenGLRenderer::resize(int w, int h) { glViewport(0, 0, w, h); }
+void OpenGLRenderer::clearColor(glm::vec3 color) {
+    glClearColor(color.r, color.g, color.b, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+void OpenGLRenderer::drawModel(const std::vector<float>& vertices, const std::vector<float>& normals,
+                               const std::vector<float>& colors, const glm::mat4& mvp) {
+    // Отрисовка OpenGL-ветки выполняется в main.cpp собственными шейдерами.
+    (void)vertices; (void)normals; (void)colors; (void)mvp;
+}
+void OpenGLRenderer::drawParticles(const std::vector<float>& positions, const std::vector<float>& colors,
+                                   float pointSize, int count) {
+    (void)positions; (void)colors; (void)pointSize; (void)count;
+}
+void OpenGLRenderer::drawLines(const std::vector<float>& vertices, glm::vec3 color, float width) {
+    (void)vertices; (void)color; (void)width;
+}
+
+// =====================================================
+// Абстрактные выгрузки геометрии визуализации (render_backend.h)
+// =====================================================
+
+void renderUploadModelMesh(const std::vector<float>& vertices, const std::vector<float>& normals) {
+    if (!glBackendActive()) return;
+    if (modelVAO == 0) glGenVertexArrays(1, &modelVAO);
+    if (modelVBO_vertices == 0) glGenBuffers(1, &modelVBO_vertices);
+    if (modelVBO_normals == 0) glGenBuffers(1, &modelVBO_normals);
+    glBindVertexArray(modelVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, modelVBO_vertices);
+    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float),
+                 vertices.empty() ? nullptr : vertices.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, modelVBO_normals);
+    glBufferData(GL_ARRAY_BUFFER, normals.size() * sizeof(float),
+                 normals.empty() ? nullptr : normals.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+}
+
+void renderUploadModelColors(const std::vector<float>& colors) {
+    if (!glBackendActive()) return;   // Vulkan читает g_vertexColors по g_modelColorRevision
+    int numVerts = (int)(g_vertices.size() / 3);
+    if (numVerts == 0 || modelVAO == 0) return;
+    if (colors.size() != (size_t)numVerts * 3) return;
+    const size_t needBytes = colors.size() * sizeof(float);
+    if (modelVBO_colors == 0) {
+        glGenBuffers(1, &modelVBO_colors);
+        glBindVertexArray(modelVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
+        glBufferData(GL_ARRAY_BUFFER, needBytes, colors.data(), GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(2);
+        glBindVertexArray(0);
+        s_colorVboBytes = needBytes;
+    } else if (needBytes != s_colorVboBytes) {
+        glBindVertexArray(modelVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
+        glBufferData(GL_ARRAY_BUFFER, needBytes, colors.data(), GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(2);
+        glBindVertexArray(0);
+        s_colorVboBytes = needBytes;
+    } else {
+        glBindBuffer(GL_ARRAY_BUFFER, modelVBO_colors);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, needBytes, colors.data());
+    }
+}
+
+void renderUploadStreamlines(const std::vector<float>& verts) {
+    if (!glBackendActive()) return;
+    if (streamlineVAO == 0) glGenVertexArrays(1, &streamlineVAO);
+    if (streamlineVBO == 0) glGenBuffers(1, &streamlineVBO);
+    glBindVertexArray(streamlineVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, streamlineVBO);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float),
+                 verts.empty() ? nullptr : verts.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+}
+
+void renderUploadLiftDragArrows(const std::vector<float>& verts) {
+    if (!glBackendActive()) return;
+    if (liftDragVAO == 0) glGenVertexArrays(1, &liftDragVAO);
+    if (liftDragVBO == 0) glGenBuffers(1, &liftDragVBO);
+    glBindVertexArray(liftDragVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, liftDragVBO);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float),
+                 verts.empty() ? nullptr : verts.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glBindVertexArray(0);
+}
+
+void renderRebuildSceneHelpers(float maxDim) {
+    if (!glBackendActive()) return;
+    createBoundingBoxVAO();
+    createAxesVAO(maxDim * 0.6f);
+    createGroundPlane(maxDim * 5.0f);
+    createGrid(maxDim * 5.0f, 20);
+}
+
+void renderCleanupBackendResources() {
+    s_colorVboBytes = 0;
+    if (glBackendActive()) {
+        cleanupGLResources();
+    }
 }

@@ -1,4 +1,5 @@
 #include "vulkan_renderer.h"
+#include "gl_utils.h"
 #include "globals.h"
 #include "stl_loader.h"
 #include "proc_util.h"   // v1.36.0 — диалоги и glslc без shell
@@ -13,7 +14,6 @@
 #  endif
 #endif
 
-#include <glad/glad.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <iostream>
 #include <vector>
@@ -398,36 +398,6 @@ std::vector<uint32_t> compileGLSLtoSPIRV(const std::string& glsl, const std::str
     spirv.resize(size / 4);
     spvFile.read((char*)spirv.data(), size);
     return spirv;
-}
-
-// =====================================================
-// OpenGL renderer (обёртка над существующим кодом отрисовки в main.cpp)
-// =====================================================
-bool OpenGLRenderer::init(GLFWwindow* window, const RendererConfig& cfg) {
-    win = window;
-    initialized = true;
-    std::cout << "[Renderer] OpenGL инициализирован — " << getAPIName() << std::endl;
-    return true;
-}
-void OpenGLRenderer::shutdown() { initialized = false; }
-bool OpenGLRenderer::beginFrame() { return true; }
-void OpenGLRenderer::endFrame() { return; }
-void OpenGLRenderer::resize(int w, int h) { glViewport(0, 0, w, h); }
-void OpenGLRenderer::clearColor(glm::vec3 color) {
-    glClearColor(color.r, color.g, color.b, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-}
-void OpenGLRenderer::drawModel(const std::vector<float>& vertices, const std::vector<float>& normals,
-                               const std::vector<float>& colors, const glm::mat4& mvp) {
-    // Отрисовка OpenGL-ветки выполняется в main.cpp собственными шейдерами.
-    (void)vertices; (void)normals; (void)colors; (void)mvp;
-}
-void OpenGLRenderer::drawParticles(const std::vector<float>& positions, const std::vector<float>& colors,
-                                   float pointSize, int count) {
-    (void)positions; (void)colors; (void)pointSize; (void)count;
-}
-void OpenGLRenderer::drawLines(const std::vector<float>& vertices, glm::vec3 color, float width) {
-    (void)vertices; (void)color; (void)width;
 }
 
 // =====================================================

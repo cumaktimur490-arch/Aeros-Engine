@@ -9,6 +9,7 @@
 // Vulkan-заголовков.
 // =====================================================
 
+#include "render_backend.h"
 #include <glm/glm.hpp>
 #include <vector>
 #include <string>
@@ -84,24 +85,6 @@ private:
     uint64_t bits = 0;
 };
 
-// Forward declare GLFW
-struct GLFWwindow;
-
-enum class RendererAPI {
-    OpenGL = 0,
-    Vulkan = 1,
-    Auto = 2 // выбирает лучший доступный (сейчас — OpenGL, Vulkan только явно)
-};
-
-struct RendererConfig {
-    RendererAPI api = RendererAPI::Auto;
-    bool enableValidation = false;
-    bool vsync = true;
-    int msaaSamples = 1;
-    bool enableFSR = false;
-    bool enableFG = false;
-};
-
 // Vulkan availability check
 bool isVulkanAvailable();
 // v1.26.0 — найден ли в системе загрузчик Vulkan (vulkan-1.dll / libvulkan.so).
@@ -114,114 +97,6 @@ std::vector<std::string> getVulkanExtensions();
 std::vector<std::string> getVulkanDevices();
 // v1.33.0 — почему Vulkan включён или нет (для панели «Отладка»).
 std::string getVulkanDecisionReason();
-
-// Renderer abstraction
-class IRenderer {
-public:
-    virtual ~IRenderer() = default;
-    virtual bool init(GLFWwindow* window, const RendererConfig& cfg) = 0;
-    virtual void shutdown() = 0;
-    virtual bool beginFrame() = 0;
-    virtual void endFrame() = 0;
-    virtual void resize(int w, int h) = 0;
-    virtual void clearColor(glm::vec3 color) = 0;
-    virtual void drawModel(const std::vector<float>& vertices, const std::vector<float>& normals, const std::vector<float>& colors, const glm::mat4& mvp) = 0;
-    virtual void drawParticles(const std::vector<float>& positions, const std::vector<float>& colors, float pointSize, int count) = 0;
-    virtual void drawLines(const std::vector<float>& vertices, glm::vec3 color, float width) = 0;
-    virtual RendererAPI getAPI() const = 0;
-    virtual const char* getAPIName() const = 0;
-    virtual float getFrameTimeMs() const = 0;
-    virtual bool isInitialized() const = 0;
-
-    // ---------- v1.33.0: сцена для альтернативных бэкендов ----------
-    // OpenGL-ветка эти вызовы не использует (рисует своими шейдерами напрямую),
-    // поэтому реализации по умолчанию пустые.
-    virtual bool isVulkanBackend() const { return false; }
-    // Камера, модель и свет на текущий кадр. lightWorld — направление НА свет в
-    // мировых координатах, lighting — включено ли освещение модели.
-    virtual void beginScene(const glm::mat4& viewProj, const glm::mat4& model,
-                            glm::vec3 cameraPos, glm::vec3 lightWorld, bool lighting) {
-        (void)viewProj; (void)model; (void)cameraPos; (void)lightWorld; (void)lighting;
-    }
-    // Земля: два треугольника в плоскости Y=groundY с полуразмером halfSize.
-    virtual void sceneGroundPlane(glm::vec3 center, float halfSize, float groundY,
-                                  glm::vec3 color, float alpha) {
-        (void)center; (void)halfSize; (void)groundY; (void)color; (void)alpha;
-    }
-    // Сетка на земле: divisions линий в каждую сторону.
-    virtual void sceneGrid(glm::vec3 center, float halfSize, float groundY, int divisions,
-                           glm::vec3 color, float alpha) {
-        (void)center; (void)halfSize; (void)groundY; (void)divisions; (void)color; (void)alpha;
-    }
-    // Модель (позиции/нормали/цвета, 3 float на вершину) в пространстве модели.
-    // colors может быть nullptr — тогда используется tint.
-    virtual void sceneModel(const float* verts, const float* norms, const float* colors,
-                            int count, glm::vec3 tint) {
-        (void)verts; (void)norms; (void)colors; (void)count; (void)tint;
-    }
-    // Частицы: точки размером pointSize (в пикселях) в пространстве модели.
-    virtual void sceneParticles(const float* positions, const float* colors, int count,
-                                float pointSize) {
-        (void)positions; (void)colors; (void)count; (void)pointSize;
-    }
-    // Произвольные треугольники (например, препятствие-эллипсоид).
-    virtual void sceneTriangles(const float* verts, const float* norms, const float* colors,
-                                int count, const glm::mat4& modelMatrix, glm::vec3 tint,
-                                float alpha) {
-        (void)verts; (void)norms; (void)colors; (void)count; (void)modelMatrix; (void)tint; (void)alpha;
-    }
-    // Треугольники с кэшированием на GPU по ревизии (например, сетка CFD-среза).
-    virtual void sceneCachedTriangles(const float* verts, const float* norms, const float* colors,
-                                      int count, const glm::mat4& modelMatrix, glm::vec3 tint,
-                                      float alpha, uint64_t revision) {
-        (void)revision;
-        sceneTriangles(verts, norms, colors, count, modelMatrix, tint, alpha);
-    }
-    virtual void sceneSetLighting(bool lighting) { (void)lighting; }
-    // Линии: 6 float на вершину (позиция + цвет), рисуются с матрицей modelMatrix.
-    virtual void sceneLines(const float* verts, int count, glm::vec3 tint, float alpha,
-                            float width, const glm::mat4& modelMatrix) {
-        (void)verts; (void)count; (void)tint; (void)alpha; (void)width; (void)modelMatrix;
-    }
-    // Записать накопленную геометрию в командный буфер (вызывается до интерфейса).
-    virtual void flushScene() {}
-    // Интерфейс на Vulkan: main.cpp не тянет vulkan.h — обо всём, что требует
-    // типов Vulkan (ImGui_ImplVulkan_Init/RenderDrawData), заботится рендерер.
-    virtual bool initUiBackend() { return false; }
-    virtual void shutdownUiBackend() {}
-    virtual void uiNewFrame() {}
-    virtual void uiRender() {}
-    // Вертикальная синхронизация: в OpenGL — glfwSwapInterval, в Vulkan —
-    // режим показа swapchain, поэтому при смене пересоздаём цепочку.
-    virtual void setVSync(bool) {}
-    // v1.47.0 — чтение последнего представленного кадра в RGBA (сверху вниз).
-    virtual bool captureScreenshotRGBA(std::vector<unsigned char>& outRGBA, int& outW, int& outH) {
-        (void)outRGBA; (void)outW; (void)outH;
-        return false;
-    }
-};
-
-// OpenGL renderer wrapper (existing code)
-class OpenGLRenderer : public IRenderer {
-public:
-    bool init(GLFWwindow* window, const RendererConfig& cfg) override;
-    void shutdown() override;
-    bool beginFrame() override;
-    void endFrame() override;
-    void resize(int w, int h) override;
-    void clearColor(glm::vec3 color) override;
-    void drawModel(const std::vector<float>& vertices, const std::vector<float>& normals, const std::vector<float>& colors, const glm::mat4& mvp) override;
-    void drawParticles(const std::vector<float>& positions, const std::vector<float>& colors, float pointSize, int count) override;
-    void drawLines(const std::vector<float>& vertices, glm::vec3 color, float width) override;
-    RendererAPI getAPI() const override { return RendererAPI::OpenGL; }
-    const char* getAPIName() const override { return "OpenGL 4.6"; }
-    float getFrameTimeMs() const override { return frameTimeMs; }
-    bool isInitialized() const override { return initialized; }
-private:
-    bool initialized = false;
-    float frameTimeMs = 0.0f;
-    GLFWwindow* win = nullptr;
-};
 
 // Vulkan renderer — рабочая реализация (v1.33.0)
 class VulkanRenderer : public IRenderer {
@@ -405,20 +280,6 @@ private:
     bool inFrame = false;
     std::chrono::steady_clock::time_point frameStart;
 };
-
-// Global renderer
-extern IRenderer* g_renderer;
-extern RendererAPI g_currentAPI;
-extern RendererConfig g_rendererConfig;
-
-// API
-bool initRenderer(GLFWwindow* window, RendererAPI api = RendererAPI::Auto);
-void shutdownRenderer();
-bool isRendererVulkan();
-bool isRendererOpenGL();
-const char* getRendererName();
-void setRendererAPI(RendererAPI api);
-RendererAPI getRendererAPI();
 
 // Vulkan shader compilation (runtime GLSL -> SPIR-V if glslc available, else embedded)
 std::vector<uint32_t> compileGLSLtoSPIRV(const std::string& glsl, const std::string& stage);
