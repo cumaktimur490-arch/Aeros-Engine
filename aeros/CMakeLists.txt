@@ -91,12 +91,11 @@ set(VULKAN_FOUND FALSE)
 if(AEROS_ENABLE_VULKAN)
  find_package(Vulkan QUIET)
  if(Vulkan_FOUND)
- message(STATUS "Vulkan found: ${Vulkan_VERSION} — enabling Vulkan renderer")
- set(VULKAN_FOUND TRUE)
- add_compile_definitions(VULKAN_SUPPORTED HAS_VULKAN_H)
+  message(STATUS "Vulkan found: ${Vulkan_VERSION} — enabling Vulkan renderer")
+  set(VULKAN_FOUND TRUE)
  else()
- message(STATUS "Vulkan not found — Vulkan renderer will be stub (runtime check will fallback to OpenGL)")
- message(STATUS " Install Vulkan SDK: https://vulkan.lunarg.com/ or sudo apt install libvulkan-dev")
+  message(STATUS "Vulkan not found — Vulkan renderer will be stub (runtime check will fallback to OpenGL)")
+  message(STATUS " Install Vulkan SDK: https://vulkan.lunarg.com/ or sudo apt install libvulkan-dev")
  endif()
 endif()
 
@@ -146,44 +145,50 @@ if(AEROS_DOWNLOAD_DEPS)
  endif()
 endif()
 
-set(SOURCES
- src/main.cpp
- src/globals.cpp
- src/input.cpp
- src/gl_utils.cpp
- src/stl_loader.cpp
- src/voxel_grid.cpp
- src/flow_field.cpp
+# =====================================================
+# Послойная модульная сборка (Фаза 1):
+#   aeros_core -> aeros_geom -> aeros_physics -> aeros_render -> aeros_ui -> aeros-engine
+#   + отдельные статические библиотеки вендоринга (Lua, GLAD, ImGui, aeros_ui_lua)
+# =====================================================
 
- src/streamlines.cpp
- src/forces.cpp
- src/model.cpp
- src/ui.cpp
- src/atmosphere.cpp
- src/test_mode.cpp
- src/lbm.cpp
- src/thermal_lbm.cpp
- src/lang.cpp
- src/fsr.cpp
- src/framegen.cpp
- src/interesting.cpp
- src/vulkan_renderer.cpp
- src/vulkan_scene.cpp
- src/lite_config.cpp
- src/benchmark.cpp
- src/debug_log.cpp
- src/timelapse.cpp
- src/phys_sim.cpp
- src/glad.c
- src/imgui/imgui.cpp
- src/imgui/imgui_draw.cpp
- src/imgui/imgui_tables.cpp
- src/imgui/imgui_widgets.cpp
- src/imgui/imgui_impl_glfw.cpp
- src/imgui/imgui_impl_opengl3.cpp
- src/imgui/imgui_impl_vulkan.cpp
- src/aeros_ui/aeros_ui.cpp
- src/aeros_ui/aeros_ui_lua.cpp
+add_library(aeros_common_opts INTERFACE)
+target_include_directories(aeros_common_opts INTERFACE
+ ${LIBDIR}/glm
+ ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(aeros_common_opts INTERFACE
+ VERSION="${APP_VERSION}"
+)
+if(AEROS_CPU_ONLY)
+ target_compile_definitions(aeros_common_opts INTERFACE CPU_ONLY)
+endif()
+if(UNIX AND NOT APPLE)
+ target_compile_definitions(aeros_common_opts INTERFACE LINUX GLFW_INCLUDE_NONE LUA_USE_POSIX)
+endif()
+if(OpenMP_CXX_FOUND)
+ target_link_libraries(aeros_common_opts INTERFACE OpenMP::OpenMP_CXX)
+endif()
+
+add_library(aeros_gfx_opts INTERFACE)
+target_link_libraries(aeros_gfx_opts INTERFACE aeros_common_opts)
+target_include_directories(aeros_gfx_opts INTERFACE
+ ${LIBDIR}/glfw/include
+ ${LIBDIR}/vulkan/include
+ ${LIBDIR}/glad/include
+ ${CMAKE_CURRENT_SOURCE_DIR}/src/imgui
+)
+# v1.33.0 — Vulkan-бэкенд включён: заголовки есть в репозитории.
+target_compile_definitions(aeros_gfx_opts INTERFACE AEROS_HAS_VULKAN)
+if(GLFW3_FOUND)
+ target_include_directories(aeros_gfx_opts INTERFACE ${GLFW3_INCLUDE_DIRS})
+endif()
+if(VULKAN_FOUND)
+ target_include_directories(aeros_gfx_opts INTERFACE ${Vulkan_INCLUDE_DIRS})
+ target_compile_definitions(aeros_gfx_opts INTERFACE HAS_VULKAN_H VULKAN_SUPPORTED)
+endif()
+
+# --- Вендоринг и Lua-движок интерфейса ---
+add_library(aeros_lua STATIC
  ${LIBDIR}/lua/lapi.c
  ${LIBDIR}/lua/lauxlib.c
  ${LIBDIR}/lua/lbaselib.c
@@ -217,63 +222,137 @@ set(SOURCES
  ${LIBDIR}/lua/lvm.c
  ${LIBDIR}/lua/lzio.c
 )
+target_link_libraries(aeros_lua PRIVATE aeros_common_opts)
 
+add_library(aeros_glad STATIC
+ src/glad.c
+)
+target_link_libraries(aeros_glad PRIVATE aeros_gfx_opts)
+
+add_library(aeros_imgui STATIC
+ src/imgui/imgui.cpp
+ src/imgui/imgui_draw.cpp
+ src/imgui/imgui_tables.cpp
+ src/imgui/imgui_widgets.cpp
+ src/imgui/imgui_impl_glfw.cpp
+ src/imgui/imgui_impl_opengl3.cpp
+ src/imgui/imgui_impl_vulkan.cpp
+)
+target_link_libraries(aeros_imgui PRIVATE aeros_gfx_opts)
+
+add_library(aeros_ui_lua STATIC
+ src/aeros_ui/aeros_ui.cpp
+ src/aeros_ui/aeros_ui_lua.cpp
+)
+target_link_libraries(aeros_ui_lua PUBLIC aeros_lua PRIVATE aeros_common_opts)
+
+# --- Слой 1: Ядро (состояние, лог, атмосфера, Lite-конфиг) ---
+add_library(aeros_core STATIC
+ src/debug_log.cpp
+ src/atmosphere.cpp
+ src/globals.cpp
+ src/lite_config.cpp
+)
+target_link_libraries(aeros_core PRIVATE aeros_common_opts)
+
+# --- Слой 2: Геометрия (STL, BVH, демо-тела) ---
+add_library(aeros_geom STATIC
+ src/stl_loader.cpp
+)
+target_link_libraries(aeros_geom PUBLIC aeros_core PRIVATE aeros_common_opts)
+
+# --- Слой 3: Физика (LBM CPU/CUDA, теплоперенос, вокселизация, поле, предсимуляция, шлирен/скачки) ---
+set(AEROS_PHYSICS_SOURCES
+ src/voxel_grid.cpp
+ src/flow_field.cpp
+ src/lbm.cpp
+ src/thermal_lbm.cpp
+ src/phys_sim.cpp
+ src/timelapse.cpp
+ src/benchmark.cpp
+ src/interesting.cpp
+)
 if(AEROS_CPU_ONLY)
- list(APPEND SOURCES src/cuda_stub.cpp)
+ list(APPEND AEROS_PHYSICS_SOURCES src/cuda_stub.cpp)
 else()
- list(APPEND SOURCES src/kernel.cu)
+ list(APPEND AEROS_PHYSICS_SOURCES src/kernel.cu)
 endif()
 
+add_library(aeros_physics STATIC ${AEROS_PHYSICS_SOURCES})
+target_link_libraries(aeros_physics PUBLIC aeros_geom aeros_core PRIVATE aeros_common_opts)
+# Временно ради glfwGetTime() в flow_field.cpp (будет вынесено в aeros_core в Фазе 2)
+target_include_directories(aeros_physics PRIVATE ${LIBDIR}/glfw/include)
+if(GLFW3_FOUND)
+ target_include_directories(aeros_physics PRIVATE ${GLFW3_INCLUDE_DIRS})
+endif()
+
+# --- Слой 4: Графика и сцена (OpenGL, Vulkan, FSR, FrameGen, силы/линии тока/модель) ---
+add_library(aeros_render STATIC
+ src/forces.cpp
+ src/streamlines.cpp
+ src/model.cpp
+ src/gl_utils.cpp
+ src/fsr.cpp
+ src/framegen.cpp
+ src/vulkan_renderer.cpp
+ src/vulkan_scene.cpp
+)
+target_link_libraries(aeros_render
+ PUBLIC aeros_physics aeros_geom aeros_core aeros_glad aeros_imgui
+ PRIVATE aeros_gfx_opts
+)
+if(VULKAN_FOUND)
+ target_link_libraries(aeros_render PRIVATE ${Vulkan_LIBRARIES})
+endif()
+
+# --- Слой 5: Интерфейс, локализация и встроенный тест-режим ---
+add_library(aeros_ui STATIC
+ src/lang.cpp
+ src/ui.cpp
+ src/test_mode.cpp
+)
+target_link_libraries(aeros_ui
+ PUBLIC aeros_render aeros_physics aeros_geom aeros_core aeros_imgui aeros_ui_lua
+ PRIVATE aeros_gfx_opts
+)
+
+# --- Слой 6: Исполняемый файл приложения ---
+set(APP_SOURCES
+ src/main.cpp
+ src/input.cpp
+)
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app_icon.rc")
- list(APPEND SOURCES src/app_icon.rc)
+ list(APPEND APP_SOURCES src/app_icon.rc)
  message(STATUS "Including app icon resource: src/app_icon.rc")
 endif()
 
 # Executable name per platform
 if(WIN32)
- add_executable(aeros-engine ${SOURCES})
+ add_executable(aeros-engine ${APP_SOURCES})
  set_target_properties(aeros-engine PROPERTIES OUTPUT_NAME "main-${AEROS_ARCH}")
 else()
- add_executable(aeros-engine ${SOURCES})
+ add_executable(aeros-engine ${APP_SOURCES})
  set_target_properties(aeros-engine PROPERTIES OUTPUT_NAME "aeros-engine-linux-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
-# v1.33.0 — Vulkan: заголовки из репозитория (libs/vulkan/include), SDK не нужен.
-# Функции Vulkan берутся у системного загрузчика во время работы.
-target_include_directories(aeros-engine PRIVATE
- ${LIBDIR}/glfw/include
- ${LIBDIR}/vulkan/include
- ${LIBDIR}/glad/include
- ${LIBDIR}/glm
- ${CMAKE_CURRENT_SOURCE_DIR}/src
- ${CMAKE_CURRENT_SOURCE_DIR}/src/imgui
+target_link_libraries(aeros-engine PRIVATE
+ aeros_ui
+ aeros_render
+ aeros_physics
+ aeros_geom
+ aeros_core
+ aeros_ui_lua
+ aeros_lua
+ aeros_imgui
+ aeros_glad
+ aeros_gfx_opts
 )
 
 if(GLFW3_FOUND)
- target_include_directories(aeros-engine PRIVATE ${GLFW3_INCLUDE_DIRS})
  target_link_directories(aeros-engine PRIVATE ${GLFW3_LIBRARY_DIRS})
 endif()
-
 if(VULKAN_FOUND)
- target_include_directories(aeros-engine PRIVATE ${Vulkan_INCLUDE_DIRS})
  target_link_libraries(aeros-engine PRIVATE ${Vulkan_LIBRARIES})
-endif()
-
-target_compile_definitions(aeros-engine PRIVATE VERSION="${APP_VERSION}")
-# v1.33.0 — Vulkan-бэкенд включён: заголовки есть в репозитории.
-target_compile_definitions(aeros-engine PRIVATE AEROS_HAS_VULKAN)
-if(AEROS_CPU_ONLY)
- target_compile_definitions(aeros-engine PRIVATE CPU_ONLY)
-endif()
-if(VULKAN_FOUND)
- target_compile_definitions(aeros-engine PRIVATE HAS_VULKAN_H VULKAN_SUPPORTED)
-endif()
-if(UNIX AND NOT APPLE)
- target_compile_definitions(aeros-engine PRIVATE LINUX GLFW_INCLUDE_NONE LUA_USE_POSIX)
-endif()
-
-if(OpenMP_CXX_FOUND)
- target_link_libraries(aeros-engine PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
 if(WIN32)
