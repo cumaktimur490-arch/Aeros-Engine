@@ -141,7 +141,14 @@ int main(int argc, char** argv) {
     const char* dir = (argc > 1) ? argv[1] : "..";   // каталог с исходниками (aeros/src)
     // Первый аргумент — каталог src; запускается из aeros/tests.
     std::vector<std::string> files = {
-        "ui.cpp", "cae_ui.h", "start_screen.h", "demo_geometry.h", "recent_files.h",
+        "ui.cpp", "cae_ui.h",
+        "ui/cae_project_ops.cpp", "ui/cae_study_panel.cpp",
+        "ui/cae_results_panel.cpp", "ui/cae_menu.cpp",
+        "ui/ui_lua_bridge.cpp", "ui/ui_timelapse.cpp",
+        "ui/ui_panels_setup.cpp", "ui/ui_panels_viz.cpp",
+        "ui/ui_panels_solver.cpp", "ui/ui_internal.h",
+        "app/app_debug.cpp", "app/app_export.cpp", "app/app_presim.cpp",
+        "start_screen.h", "demo_geometry.h", "recent_files.h",
         "main.cpp", "results_view.h", "ui_dock.h", "fem_solver.h",
         "fem/fem_assembly.cpp", "fem/fem_solver.cpp", "lang.cpp",
         "settings_table.inc", "help_ui.h",

@@ -31,6 +31,8 @@ COMMON := $(SRC)/globals.cpp $(SRC)/debug_log.cpp
 LBM_SRCS := $(SRC)/lbm/lbm_colormaps.cpp $(SRC)/lbm/lbm_sampling.cpp \
             $(SRC)/lbm/lbm_forces.cpp $(SRC)/lbm/lbm_worker.cpp $(SRC)/lbm/lbm_solver.cpp
 FEM_SRCS := $(SRC)/fem/fem_assembly.cpp $(SRC)/fem/fem_solver.cpp
+CAE_UI_SRCS := $(SRC)/ui/cae_project_ops.cpp $(SRC)/ui/cae_study_panel.cpp \
+               $(SRC)/ui/cae_results_panel.cpp $(SRC)/ui/cae_menu.cpp
 
 IMGUI := $(SRC)/imgui
 
@@ -78,7 +80,7 @@ fem:
 ui:
 	g++ $(CXXFLAGS) -I$(IMGUI) cae_ui_headless.cpp \
 	    $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_widgets.cpp \
-	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(FEM_SRCS) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
+	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(CAE_UI_SRCS) $(FEM_SRCS) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp \
 	    -o /tmp/aeros-test-ui -pthread
 	/tmp/aeros-test-ui
@@ -173,7 +175,7 @@ stl:
 startup:
 	g++ $(CXXFLAGS) -I$(IMGUI) start_screen_headless.cpp \
 	    $(IMGUI)/imgui.cpp $(IMGUI)/imgui_draw.cpp $(IMGUI)/imgui_widgets.cpp \
-	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
+	    $(IMGUI)/imgui_tables.cpp $(COMMON) $(CAE_UI_SRCS) $(FEM_SRCS) $(SRC)/timelapse.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp \
 	    -o /tmp/aeros-test-startup -pthread
 	/tmp/aeros-test-startup

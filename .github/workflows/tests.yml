@@ -198,7 +198,7 @@ jobs:
         run: |
           set -e
           fail=0
-          for f in *.cpp lbm/*.cpp fem/*.cpp; do
+          for f in *.cpp lbm/*.cpp fem/*.cpp ui/*.cpp app/*.cpp; do
             [ -f "$f" ] || continue
             case "$f" in
               cuda_stub.cpp) echo "пропуск $f (CUDA)"; continue ;;

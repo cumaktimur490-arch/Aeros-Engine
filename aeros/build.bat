@@ -254,7 +254,11 @@ nvcc !NVCC_ARCH! !NVCC_FLAGS! -std=c++17 -Xcompiler /MD -Xcompiler /EHsc ^
  -I src\imgui ^
  src\main.cpp src\globals.cpp src\input.cpp src\gl_utils.cpp src\stl_loader.cpp ^
  src\voxel_grid.cpp src\flow_field.cpp src\streamlines.cpp ^
- src\forces.cpp src\model.cpp src\ui.cpp src\atmosphere.cpp src\test_mode.cpp ^
+ src\forces.cpp src\model.cpp src\ui.cpp ^
+ src\ui\cae_project_ops.cpp src\ui\cae_study_panel.cpp src\ui\cae_results_panel.cpp src\ui\cae_menu.cpp ^
+ src\ui\ui_lua_bridge.cpp src\ui\ui_timelapse.cpp src\ui\ui_panels_setup.cpp src\ui\ui_panels_viz.cpp src\ui\ui_panels_solver.cpp ^
+ src\app\app_export.cpp src\app\app_debug.cpp src\app\app_presim.cpp ^
+ src\atmosphere.cpp src\test_mode.cpp ^
  src\lbm\lbm_colormaps.cpp src\lbm\lbm_sampling.cpp src\lbm\lbm_forces.cpp src\lbm\lbm_worker.cpp src\lbm\lbm_solver.cpp ^
  src\fem\fem_assembly.cpp src\fem\fem_solver.cpp ^
  src\thermal_lbm.cpp src\lang.cpp src\fsr.cpp src\framegen.cpp src\interesting.cpp src\vulkan_renderer.cpp src\vulkan_scene.cpp src\lite_config.cpp src\benchmark.cpp src\debug_log.cpp src\timelapse.cpp src\phys_sim.cpp ^

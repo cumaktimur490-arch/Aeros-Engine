@@ -39,10 +39,10 @@ static std::string readFile(const std::string& p) {
 int main(int argc, char** argv) {
     const std::string dir = (argc > 1) ? argv[1] : "..";
     const std::string input = readFile(dir + "/input.cpp");
-    const std::string cae = readFile(dir + "/cae_ui.h");
+    const std::string cae = readFile(dir + "/cae_ui.h") + "\n" + readFile(dir + "/ui/cae_menu.cpp");
     const std::string start = readFile(dir + "/start_screen.h");
     check(!input.empty(), "input.cpp прочитан");
-    check(!cae.empty(), "cae_ui.h прочитан");
+    check(!cae.empty(), "cae_ui.h / ui/cae_menu.cpp прочитан");
     check(!start.empty(), "start_screen.h прочитан");
 
     const int n = hotkeys::count();

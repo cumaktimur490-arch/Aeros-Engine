@@ -40,6 +40,17 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
 void renderInterestingGL(unsigned int particleShaderProgram,
                          unsigned int lineShaderProgram,
                          const float* modelMat4, const float* viewMat4, const float* projMat4);
+void renderMainSceneGL(unsigned int groundShaderProgram,
+                       unsigned int modelShaderProgram,
+                       unsigned int lineShaderProgram,
+                       unsigned int particleShaderProgram,
+                       const glm::mat4& model,
+                       const glm::mat4& view,
+                       const glm::mat4& projection,
+                       const glm::vec3& cameraPos,
+                       const glm::vec3& lightPos,
+                       const glm::vec3& lightColor,
+                       bool modelInFrustum);
 void cleanupGLResources();
 
 #endif // GL_UTILS_H

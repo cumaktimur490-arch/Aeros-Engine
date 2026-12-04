@@ -306,6 +306,7 @@ add_library(aeros_render STATIC
  src/framegen.cpp
  src/vulkan_renderer.cpp
  src/vulkan_scene.cpp
+ src/app/app_export.cpp
 )
 target_link_libraries(aeros_render
  PUBLIC aeros_viz aeros_physics aeros_geom aeros_core aeros_glad aeros_imgui
@@ -321,6 +322,15 @@ endif()
 add_library(aeros_ui STATIC
  src/lang.cpp
  src/ui.cpp
+ src/ui/cae_project_ops.cpp
+ src/ui/cae_study_panel.cpp
+ src/ui/cae_results_panel.cpp
+ src/ui/cae_menu.cpp
+ src/ui/ui_lua_bridge.cpp
+ src/ui/ui_timelapse.cpp
+ src/ui/ui_panels_setup.cpp
+ src/ui/ui_panels_viz.cpp
+ src/ui/ui_panels_solver.cpp
  src/test_mode.cpp
 )
 target_link_libraries(aeros_ui
@@ -332,6 +342,8 @@ target_link_libraries(aeros_ui
 set(APP_SOURCES
  src/main.cpp
  src/input.cpp
+ src/app/app_debug.cpp
+ src/app/app_presim.cpp
 )
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app_icon.rc")
  list(APPEND APP_SOURCES src/app_icon.rc)

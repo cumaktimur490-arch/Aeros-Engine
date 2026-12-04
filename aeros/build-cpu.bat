@@ -143,6 +143,30 @@ cl /c !CXXFLAGS! src\model.cpp /Fo:bin\model.obj
 if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\ui.cpp /Fo:bin\ui.obj
 if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\cae_project_ops.cpp /Fo:bin\cae_project_ops.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\cae_study_panel.cpp /Fo:bin\cae_study_panel.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\cae_results_panel.cpp /Fo:bin\cae_results_panel.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\cae_menu.cpp /Fo:bin\cae_menu.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\ui_lua_bridge.cpp /Fo:bin\ui_lua_bridge.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\ui_timelapse.cpp /Fo:bin\ui_timelapse.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\ui_panels_setup.cpp /Fo:bin\ui_panels_setup.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\ui_panels_viz.cpp /Fo:bin\ui_panels_viz.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\ui\ui_panels_solver.cpp /Fo:bin\ui_panels_solver.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\app\app_export.cpp /Fo:bin\app_export.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\app\app_debug.cpp /Fo:bin\app_debug.obj
+if !errorlevel! neq 0 exit /b 1
+cl /c !CXXFLAGS! src\app\app_presim.cpp /Fo:bin\app_presim.obj
+if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\test_mode.cpp /Fo:bin\test_mode.obj
 if !errorlevel! neq 0 exit /b 1
 cl /c !CXXFLAGS! src\lbm\lbm_colormaps.cpp /Fo:bin\lbm_colormaps.obj
@@ -228,7 +252,11 @@ echo [Aeros CPU] Linking (LTCG optimized)...
 link /LTCG /OUT:bin\main-!OUT_ARCH!.exe ^
  bin\main.obj bin\globals.obj bin\input.obj bin\gl_utils.obj bin\stl_loader.obj ^
  bin\voxel_grid.obj bin\flow_field.obj bin\streamlines.obj ^
- bin\forces.obj bin\model.obj bin\ui.obj bin\atmosphere.obj bin\test_mode.obj ^
+ bin\forces.obj bin\model.obj bin\ui.obj ^
+ bin\cae_project_ops.obj bin\cae_study_panel.obj bin\cae_results_panel.obj bin\cae_menu.obj ^
+ bin\ui_lua_bridge.obj bin\ui_timelapse.obj bin\ui_panels_setup.obj bin\ui_panels_viz.obj bin\ui_panels_solver.obj ^
+ bin\app_export.obj bin\app_debug.obj bin\app_presim.obj ^
+ bin\atmosphere.obj bin\test_mode.obj ^
  bin\lbm_colormaps.obj bin\lbm_sampling.obj bin\lbm_forces.obj bin\lbm_worker.obj bin\lbm_solver.obj ^
  bin\fem_assembly.obj bin\fem_solver.obj ^
  bin\thermal_lbm.obj bin\lang.obj bin\fsr.obj bin\framegen.obj bin\interesting.obj bin\vulkan_renderer.obj bin\vulkan_scene.obj bin\lite_config.obj bin\cuda_stub.obj bin\benchmark.obj bin\debug_log.obj bin\timelapse.obj bin\phys_sim.obj bin\glad.obj ^

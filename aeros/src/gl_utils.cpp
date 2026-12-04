@@ -8,6 +8,8 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <cmath>
 #include <chrono>
 #include <iostream>
@@ -16,6 +18,7 @@
 
 #include "globals.h"
 #include "gl_utils.h"
+#include "forces.h"
 #include "flow_field.h"
 #include "lbm.h"
 #include "atmosphere.h"
@@ -1168,5 +1171,231 @@ void renderCleanupBackendResources() {
     s_colorVboBytes = 0;
     if (glBackendActive()) {
         cleanupGLResources();
+    }
+}
+
+void renderMainSceneGL(unsigned int groundShaderProgram,
+                       unsigned int modelShaderProgram,
+                       unsigned int lineShaderProgram,
+                       unsigned int particleShaderProgram,
+                       const glm::mat4& model,
+                       const glm::mat4& view,
+                       const glm::mat4& projection,
+                       const glm::vec3& cameraPos,
+                       const glm::vec3& lightPos,
+                       const glm::vec3& lightColor,
+                       bool modelInFrustum) {
+    struct GroundULocs {
+        unsigned int prog = 0;
+        int model = -1, view = -1, proj = -1, lightPos = -1, viewPos = -1, lightColor = -1, groundColor = -1, alpha = -1;
+    };
+    struct ModelULocs {
+        unsigned int prog = 0;
+        int model = -1, view = -1, proj = -1, lightPos = -1, viewPos = -1, lightColor = -1, objectColor = -1;
+        int useLighting = -1, useVC = -1, useReal = -1, alpha = -1;
+    };
+    struct LineULocs {
+        unsigned int prog = 0;
+        int model = -1, view = -1, proj = -1, useVC = -1, alpha = -1, lineColor = -1;
+    };
+    static GroundULocs gu;
+    static ModelULocs mu;
+    static LineULocs lu;
+    if (gu.prog != groundShaderProgram && groundShaderProgram != 0) {
+        gu.prog = groundShaderProgram;
+        gu.model = glGetUniformLocation(groundShaderProgram, "model");
+        gu.view = glGetUniformLocation(groundShaderProgram, "view");
+        gu.proj = glGetUniformLocation(groundShaderProgram, "projection");
+        gu.lightPos = glGetUniformLocation(groundShaderProgram, "lightPos");
+        gu.viewPos = glGetUniformLocation(groundShaderProgram, "viewPos");
+        gu.lightColor = glGetUniformLocation(groundShaderProgram, "lightColor");
+        gu.groundColor = glGetUniformLocation(groundShaderProgram, "groundColor");
+        gu.alpha = glGetUniformLocation(groundShaderProgram, "alpha");
+    }
+    if (mu.prog != modelShaderProgram && modelShaderProgram != 0) {
+        mu.prog = modelShaderProgram;
+        mu.model = glGetUniformLocation(modelShaderProgram, "model");
+        mu.view = glGetUniformLocation(modelShaderProgram, "view");
+        mu.proj = glGetUniformLocation(modelShaderProgram, "projection");
+        mu.lightPos = glGetUniformLocation(modelShaderProgram, "lightPos");
+        mu.viewPos = glGetUniformLocation(modelShaderProgram, "viewPos");
+        mu.lightColor = glGetUniformLocation(modelShaderProgram, "lightColor");
+        mu.objectColor = glGetUniformLocation(modelShaderProgram, "objectColor");
+        mu.useLighting = glGetUniformLocation(modelShaderProgram, "useLighting");
+        mu.useVC = glGetUniformLocation(modelShaderProgram, "useVertexColor");
+        mu.useReal = glGetUniformLocation(modelShaderProgram, "useRealisticLighting");
+        mu.alpha = glGetUniformLocation(modelShaderProgram, "alpha");
+    }
+    if (lu.prog != lineShaderProgram && lineShaderProgram != 0) {
+        lu.prog = lineShaderProgram;
+        lu.model = glGetUniformLocation(lineShaderProgram, "model");
+        lu.view = glGetUniformLocation(lineShaderProgram, "view");
+        lu.proj = glGetUniformLocation(lineShaderProgram, "projection");
+        lu.useVC = glGetUniformLocation(lineShaderProgram, "useVertexColor");
+        lu.alpha = glGetUniformLocation(lineShaderProgram, "alpha");
+        lu.lineColor = glGetUniformLocation(lineShaderProgram, "lineColor");
+    }
+
+    if ((showGroundPlane || aeroGroundEffect) && groundVAO != 0 && groundIndexCount > 0) {
+        float groundY = g_voxMinY + aeroGroundHeight;
+        if (!std::isfinite(groundY)) groundY = minBB.y - maxDim * 0.1f;
+        glm::mat4 groundModel = glm::translate(glm::mat4(1.0f), glm::vec3(center.x, groundY, center.z));
+        groundModel = glm::scale(groundModel, glm::vec3(maxDim * 2.5f, 1.0f, maxDim * 2.5f));
+        glUseProgram(groundShaderProgram);
+        glUniformMatrix4fv(gu.model, 1, GL_FALSE, glm::value_ptr(groundModel));
+        glUniformMatrix4fv(gu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(gu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform3fv(gu.lightPos, 1, &lightPos[0]);
+        glUniform3fv(gu.viewPos, 1, &cameraPos[0]);
+        glUniform3fv(gu.lightColor, 1, &lightColor[0]);
+        glUniform3fv(gu.groundColor, 1, &groundColor[0]);
+        glUniform1f(gu.alpha, groundAlpha);
+        glBindVertexArray(groundVAO);
+        glDrawElements(GL_TRIANGLES, groundIndexCount, GL_UNSIGNED_INT, 0);
+        glBindVertexArray(0);
+        if (gridVAO != 0) {
+            glUseProgram(lineShaderProgram);
+            glUniformMatrix4fv(lu.model, 1, GL_FALSE, glm::value_ptr(groundModel));
+            glUniformMatrix4fv(lu.view, 1, GL_FALSE, glm::value_ptr(view));
+            glUniformMatrix4fv(lu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+            glUniform1i(lu.useVC, 0);
+            glUniform1f(lu.alpha, 0.18f);
+            glUniform3f(lu.lineColor, 0.3f, 0.3f, 0.35f);
+            glBindVertexArray(gridVAO);
+            glDrawArrays(GL_LINES, 0, 21 * 4);
+            glBindVertexArray(0);
+        }
+    }
+    if (showModel && modelInFrustum && modelVAO != 0 && modelVertexCount > 0) {
+        glUseProgram(modelShaderProgram);
+        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
+        glUniformMatrix4fv(mu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(mu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform3fv(mu.lightPos, 1, &lightPos[0]);
+        glUniform3fv(mu.viewPos, 1, &cameraPos[0]);
+        glUniform3fv(mu.lightColor, 1, &lightColor[0]);
+        glUniform3fv(mu.objectColor, 1, &modelColor[0]);
+        glUniform1i(mu.useLighting, lightingEnabled ? 1 : 0);
+        glUniform1i(mu.useVC, (showPressure || caeColorOverride) ? 1 : 0);
+        glUniform1i(mu.useReal, aeroUseRealisticLighting ? 1 : 0);
+        glUniform1f(mu.alpha, 1.0f);
+        glBindVertexArray(modelVAO);
+        glDrawArrays(GL_TRIANGLES, 0, modelVertexCount);
+        glBindVertexArray(0);
+    }
+    if (showSlicePlane && aeroShowSlice && !g_vertices.empty()) {
+        renderCFDSliceGL(modelShaderProgram,
+                         glm::value_ptr(model),
+                         glm::value_ptr(view),
+                         glm::value_ptr(projection),
+                         glm::clamp(aeroSliceAlpha, 0.1f, 1.0f));
+        if (aeroSliceShowOutline) {
+            createSlicePlane(aeroSliceAxis, aeroSlicePos);
+            if (sliceVAO != 0) {
+                glUseProgram(lineShaderProgram);
+                glUniformMatrix4fv(lu.model, 1, GL_FALSE, glm::value_ptr(model));
+                glUniformMatrix4fv(lu.view, 1, GL_FALSE, glm::value_ptr(view));
+                glUniformMatrix4fv(lu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+                glUniform1i(lu.useVC, 0);
+                glUniform1f(lu.alpha, 0.45f);
+                glUniform3f(lu.lineColor, 0.2f, 0.8f, 1.0f);
+                glLineWidth(2.0f);
+                glBindVertexArray(sliceVAO);
+                glDrawArrays(GL_LINE_LOOP, 0, 4);
+                glBindVertexArray(0);
+                glLineWidth(1.0f);
+            }
+        }
+    }
+    glUseProgram(lineShaderProgram);
+    glUniformMatrix4fv(lu.model, 1, GL_FALSE, glm::value_ptr(model));
+    glUniformMatrix4fv(lu.view, 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(lu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+    glUniform1f(lu.alpha, 1.0f);
+    glUniform1i(lu.useVC, 0);
+    if (showBoundingBox && bboxVAO != 0) {
+        glUniform3fv(lu.lineColor, 1, &bboxColor[0]);
+        glBindVertexArray(bboxVAO);
+        glDrawArrays(GL_LINES, 0, 24);
+        glBindVertexArray(0);
+    }
+    if (showAxes && axesVAO != 0) {
+        glBindVertexArray(axesVAO);
+        glUniform3f(lu.lineColor, 1, 0, 0);
+        glDrawArrays(GL_LINES, 0, 2);
+        glUniform3f(lu.lineColor, 0, 1, 0);
+        glDrawArrays(GL_LINES, 2, 2);
+        glUniform3f(lu.lineColor, 0, 0, 1);
+        glDrawArrays(GL_LINES, 4, 2);
+        glBindVertexArray(0);
+    }
+    if (showStreamlines && streamlineVAO != 0 && streamlineVertexCount > 0) {
+        glUseProgram(lineShaderProgram);
+        glUniformMatrix4fv(lu.model, 1, GL_FALSE, glm::value_ptr(model));
+        glUniformMatrix4fv(lu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(lu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform1i(lu.useVC, 1);
+        glUniform1f(lu.alpha, streamlineAlpha);
+        glLineWidth(streamlineWidth);
+        glBindVertexArray(streamlineVAO);
+        glDrawArrays(GL_LINES, 0, streamlineVertexCount);
+        glBindVertexArray(0);
+        glLineWidth(1.0f);
+    }
+    if (showObstacle && obstacleVAO != 0 && obstacleIndexCount > 0) {
+        glDepthMask(GL_FALSE);
+        glUseProgram(modelShaderProgram);
+        glm::mat4 om = glm::translate(glm::mat4(1.0f), center) *
+                       glm::scale(glm::mat4(1.0f), glm::vec3(flowParams.radiusX, flowParams.radiusY, flowParams.radiusZ));
+        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(om));
+        glUniformMatrix4fv(mu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(mu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform3fv(mu.lightPos, 1, &lightPos[0]);
+        glUniform3fv(mu.viewPos, 1, &cameraPos[0]);
+        glUniform3fv(mu.lightColor, 1, &lightColor[0]);
+        glUniform3fv(mu.objectColor, 1, &obstacleColor[0]);
+        glUniform1i(mu.useLighting, 1);
+        glUniform1i(mu.useVC, 0);
+        glUniform1i(mu.useReal, 0);
+        glUniform1f(mu.alpha, obstacleAlpha);
+        glBindVertexArray(obstacleVAO);
+        glDrawElements(GL_TRIANGLES, obstacleIndexCount, GL_UNSIGNED_INT, 0);
+        glBindVertexArray(0);
+        glDepthMask(GL_TRUE);
+    }
+    if (showLiftDrag && liftDragVAO != 0) {
+        glUseProgram(lineShaderProgram);
+        glUniformMatrix4fv(lu.model, 1, GL_FALSE, glm::value_ptr(model));
+        glUniformMatrix4fv(lu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(lu.proj, 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform1i(lu.useVC, 0);
+        glUniform1f(lu.alpha, 1.0f);
+        glLineWidth(3.0f);
+        if (fabs(dragMagnitude) > 1e-6f) {
+            glUniform3f(lu.lineColor, 1, 0.35f, 0.15f);
+            glBindVertexArray(liftDragVAO);
+            glDrawArrays(GL_LINES, 0, 2);
+            glBindVertexArray(0);
+        }
+        if (fabs(liftMagnitude) > 1e-6f) {
+            glUniform3f(lu.lineColor, 0.3f, 1, 0.3f);
+            glBindVertexArray(liftDragVAO);
+            glDrawArrays(GL_LINES, 2, 2);
+            glBindVertexArray(0);
+        }
+        if (fabs(momentMagnitude) > 1e-9f) {
+            glUniform3f(lu.lineColor, 0.8f, 0.3f, 1.0f);
+            glBindVertexArray(liftDragVAO);
+            glDrawArrays(GL_LINES, 4, 2);
+            glBindVertexArray(0);
+        }
+        glLineWidth(1.0f);
+    }
+    {
+        glm::mat4 worldIdentity(1.0f);
+        renderInterestingGL(particleShaderProgram, lineShaderProgram,
+                            glm::value_ptr(worldIdentity),
+                            glm::value_ptr(view),
+                            glm::value_ptr(projection));
     }
 }
