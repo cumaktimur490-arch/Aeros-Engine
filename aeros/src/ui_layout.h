@@ -84,21 +84,21 @@ struct UiRect {
 struct UiLayoutState {
     int  workspace     = 0;      // UiWorkspace
     int  bottomTab     = 0;      // UiBottomTab
-    int  layoutPreset  = 1;      // 0 = ParaView Stacked (Pipeline+Properties слева), 1 = 3-Column CAE
-    int  theme         = 0;      // 0 = Graphite Dark, 1 = ParaView Light
+    int  layoutPreset  = 1;      // 0 = SolidWorks Manager (левая колонка Feature+Property), 1 = 3-Column CAE
+    int  theme         = 1;      // 0 = Graphite Dark, 1 = SolidWorks Light
     int  centerSplit   = 0;      // 0 = 3D, 1 = 3D | Convergence, 2 = 3D | SpreadSheet
     bool menuBar       = true;   // главное меню сверху
-    bool toolbar       = false;  // главная панель инструментов (ParaView toolbar)
-    bool treePanel     = true;   // дерево проекта / Pipeline Browser
-    bool propsPanel    = true;   // панель свойств
+    bool toolbar       = false;  // панель инструментов CommandManager
+    bool treePanel     = true;   // дерево проекта / FeatureManager
+    bool propsPanel    = true;   // панель свойств / PropertyManager
     bool bottomPanel   = true;   // нижние вкладки
     bool maximized     = false;  // 3D-вид временно на всё окно (Esc/F12 — обратно)
     bool panelsVisible = true;   // мастер-переключатель (F12): скрывает доки, меню и статус остаются
 
     float menuH    = 24.0f;
-    float toolbarH = 34.0f;
-    float statusH  = 26.0f;      // строка состояния — постоянная, не отключается
-    float splitter = 6.0f;       // толщина «ручки» разделителя
+    float toolbarH = 56.0f;      // CommandManager (вкладки + лента кнопок)
+    float statusH  = 24.0f;      // строка состояния — постоянная, не отключается
+    float splitter = 4.0f;       // толщина «ручки» разделителя (шаг 4px)
     float treeW    = 264.0f;
     float propsW   = 470.0f;
     float bottomH  = 200.0f;
@@ -126,7 +126,7 @@ struct UiLayoutState {
         propsW  = std::min(std::max(propsW,  minPropsW()),  maxPropsW());
         bottomH = std::min(std::max(bottomH, minBottomH()), maxBottomH());
         menuH   = std::min(std::max(menuH,   18.0f), 48.0f);
-        toolbarH= std::min(std::max(toolbarH,24.0f), 48.0f);
+        toolbarH= std::min(std::max(toolbarH,24.0f), 80.0f);
         statusH = std::min(std::max(statusH, 18.0f), 48.0f);
         splitter= std::min(std::max(splitter,4.0f), 16.0f);
         pipelineFrac    = std::min(std::max(pipelineFrac,    0.18f), 0.80f);

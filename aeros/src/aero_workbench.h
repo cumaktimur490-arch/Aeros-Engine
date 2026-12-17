@@ -1,13 +1,13 @@
 #ifndef AEROS_WORKBENCH_H
 #define AEROS_WORKBENCH_H
 // =====================================================
-// AeroUI Workbench — рабочая среда в стиле ParaView / инженерных CAE:
-//   * Главная панель инструментов (файл, LBM, камера +X/-X/+Y/-Y/+Z/Iso/Fit,
-//     поле отображения, Split View, раскладка ParaView/3-Pane, тема Dark/Light)
-//   * Pipeline Browser (иерархия источников/фильтров с векторными глазками)
-//   * Панель Properties с Apply / Reset
-//   * Вторичный сплит-вид (Convergence Plots / SpreadSheet View)
-//   * Оверлеи 3D-вида: XYZ-ориентатор и инженерный Colorbar
+// AeroUI Workbench — рабочая среда в стиле SolidWorks:
+//   * CommandManager (лента инструментов с вкладками Модель / Исследование / Поток / Вид)
+//   * Heads-up View Toolbar (центрированная панель вида внутри 3D-окна)
+//   * FeatureManager (дерево элементов с иконками видимости и статусами)
+//   * PropertyManager (шапка OK / Сбросить + сворачиваемые группы параметров)
+//   * Вторичный сплит-вид (Сходимость / Таблица)
+//   * Оверлеи 3D-вида: триада осей XYZ и инженерный Colorbar
 // =====================================================
 
 #include <imgui.h>
@@ -36,10 +36,9 @@
 
 namespace aeroui {
 
-// Применить тему и подстроить цвет фона 3D-сцены, если он совпадает со стандартным
-// или при явном переключении Dark <-> Light.
+// Применить тему и подстроить цвет фона 3D-сцены.
 inline void setThemeAndApply(UiLayoutState& st, int newTheme, bool syncViewportBg = true) {
-    newTheme = (newTheme == ThemeParaViewLight) ? ThemeParaViewLight : ThemeGraphiteDark;
+    newTheme = (newTheme == ThemeSolidWorksLight) ? ThemeSolidWorksLight : ThemeGraphiteDark;
     uiTheme = newTheme;
     st.theme = newTheme;
     applyTheme(newTheme);
@@ -48,7 +47,7 @@ inline void setThemeAndApply(UiLayoutState& st, int newTheme, bool syncViewportB
     }
 }
 
-// Быстрые пресеты камеры ParaView: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=Iso, 6=Fit
+// Быстрые пресеты камеры: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=Iso, 6=Fit
 inline void applyCameraPreset(int preset) {
     const float dim = (maxDim > 1e-4f) ? maxDim : 1.0f;
     const float dist = dim * 2.2f;
@@ -58,7 +57,6 @@ inline void applyCameraPreset(int preset) {
     else if (preset == 3) { yaw = -90.0f; pitch = 89.0f; }   // -Y (снизу)
     else if (preset == 4) { yaw = -90.0f; pitch = 0.0f; }    // +Z
     else if (preset == 5) { yaw = -135.0f; pitch = -24.0f; } // Iso
-    // Fit (6) сохраняет текущие yaw/pitch и центрирует дистанцию
 
     const float yr = glm::radians(yaw);
     const float pr = glm::radians(pitch);
@@ -70,7 +68,7 @@ inline void applyCameraPreset(int preset) {
     cameraPos = center - front * dist;
 }
 
-// v1.46.0 / v1.47.0 — закладки камеры (4 слота, сохраняются в aeros_settings.ini)
+// Закладки камеры (4 слота, сохраняются в aeros_settings.ini)
 using CameraBookmark = AerosCameraBookmark;
 inline CameraBookmark (&g_cameraBookmarks)[4] = g_aeroCameraBookmarks;
 
@@ -97,20 +95,29 @@ inline bool loadCameraBookmark(int slot) {
     return true;
 }
 
-// Главная панель инструментов ParaView под меню.
+// Индекс активной вкладки CommandManager SolidWorks.
+inline int& commandManagerTab() {
+    static int tab = 0; // 0=Модель, 1=Исследование, 2=Поток (LBM), 3=Вид
+    return tab;
+}
+
+// Главная лента CommandManager в стиле SolidWorks под строкой меню.
 inline void drawParaViewToolbar(UiLayoutState& st) {
     const ThemePalette& p = themePalette(st.theme);
-    const float ySep = ImGui::GetCursorScreenPos().y + 2.0f;
-    auto sep = [&]() {
-        ImGui::SameLine(0.0f, 5.0f);
-        const float x = ImGui::GetCursorScreenPos().x;
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(x, ySep), ImVec2(x, ySep + 18.0f), toU32(p.borderStrong), 1.0f);
-        ImGui::Dummy(ImVec2(2.0f, 22.0f));
-        ImGui::SameLine(0.0f, 5.0f);
+    const float winH = ImGui::GetWindowHeight();
+    const bool tallCommandManager = (winH >= 48.0f);
+
+    auto drawSep = [&](float hSep) {
+        ImGui::SameLine(0.0f, 4.0f);
+        const ImVec2 sp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(sp.x, sp.y + 2.0f),
+                                            ImVec2(sp.x, sp.y + hSep - 2.0f),
+                                            toU32(p.borderStrong), 1.0f);
+        ImGui::Dummy(ImVec2(4.0f, hSep));
+        ImGui::SameLine(0.0f, 4.0f);
     };
 
-    if (toolbarButton("tb_open", IconKind::Open, _TR("Open", "Открыть"), false, st.theme,
-                      _TR("Open STL model (Ctrl+O)", "Открыть STL модель (Ctrl+O)"))) {
+    auto openFileAction = [&]() {
         std::string path = openFileDialog();
         if (!path.empty() && loadModel(path)) {
             aeroModelPath = path;
@@ -118,21 +125,9 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
             caeSyncGeometry();
             applyCameraPreset(6);
         }
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_shot", IconKind::Camera, nullptr, false, st.theme,
-                      _TR("Screenshot (F5)", "Скриншот (F5)"))) {
-        aeroScreenshotRequested = true;
-    }
+    };
 
-    sep();
-
-    // Управление LBM
-    const bool lbmOn = lbmParams.enabled;
-    if (toolbarButton("tb_run", lbmOn ? IconKind::Pause : IconKind::Play,
-                      lbmOn ? _TR("Pause", "Пауза") : _TR("Run", "Пуск"),
-                      lbmOn, st.theme,
-                      _TR("Toggle LBM solver", "Включить/остановить решатель LBM"))) {
+    auto toggleLbmAction = [&]() {
         lbmParams.enabled = !lbmParams.enabled;
         if (lbmParams.enabled) {
             if (!lbmInitialized && !g_vertices.empty()) {
@@ -145,117 +140,308 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
             updateVertexColors();
         }
         debugLogAction("тулбар", "LBM %s", lbmParams.enabled ? "включён" : "на паузе");
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_step", IconKind::Step, nullptr, false, st.theme,
-                      _TR("Single LBM step", "Один шаг LBM"))) {
-        if (!lbmInitialized) initLBM();
-        if (lbmInitialized) stepLBMCPU(1);
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_reset_lbm", IconKind::Reset, nullptr, false, st.theme,
-                      _TR("Reset & reinitialize LBM", "Сбросить и переинициализировать LBM"))) {
-        if (lbmInitialized) shutdownLBM();
-        if (!g_vertices.empty()) lbmActivateWithPrecompute(8);
-        computeStreamlines();
-        updateVertexColors();
-    }
-
-    sep();
-
-    // Пресеты камеры
-    auto camBtn = [&](const char* lbl, int preset, const char* tip) {
-        if (ImGui::SmallButton(lbl)) applyCameraPreset(preset);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
-        ImGui::SameLine(0.0f, 2.0f);
     };
-    camBtn("+X", 0, _TR("View +X", "Вид +X"));
-    camBtn("-X", 1, _TR("View -X", "Вид -X"));
-    camBtn("+Y", 2, _TR("Top +Y", "Сверху +Y"));
-    camBtn("-Y", 3, _TR("Bottom -Y", "Снизу -Y"));
-    camBtn("+Z", 4, _TR("Front +Z", "Спереди +Z"));
-    camBtn("Iso", 5, _TR("Isometric", "Изометрия"));
-    camBtn("Fit", 6, _TR("Zoom to model", "Вписать модель"));
 
-    sep();
+    if (tallCommandManager) {
+        // --- Верхняя строка: вкладки CommandManager SolidWorks + компоновка и тема справа ---
+        int& cmTab = commandManagerTab();
+        const char* cmTabs[4] = {
+            _TR("Model", "Модель"),
+            _TR("Simulation", "Исследование"),
+            _TR("Flow (LBM)", "Поток (LBM)"),
+            _TR("View", "Вид")
+        };
 
-    // Быстрое переключение слоёв визуализации (как активное представление в ParaView)
-    if (toolbarButton("tb_slice", IconKind::Slice, _TR("Slice", "Срез"), showSlicePlane, st.theme,
-                      _TR("Toggle CFD slice plane (F4)", "Показать/скрыть срез поля (F4)"))) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 2.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
+        for (int i = 0; i < 4; ++i) {
+            if (i > 0) ImGui::SameLine(0.0f, 4.0f);
+            const bool active = (cmTab == i);
+            ImGui::PushStyleColor(ImGuiCol_Button, active ? p.bgPanel : ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.bgHeaderHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, p.bgHeaderActive);
+            ImGui::PushStyleColor(ImGuiCol_Text, active ? p.accent : p.textMuted);
+            const ImVec2 btnPos = ImGui::GetCursorScreenPos();
+            char tid[32];
+            std::snprintf(tid, sizeof(tid), "%s##cmTab%d", cmTabs[i], i);
+            if (ImGui::Button(tid, ImVec2(0.0f, 20.0f))) {
+                cmTab = i;
+                if (i == 1 && st.workspace != 1) st.workspace = 1;
+                else if (i == 0 && st.workspace != 0) st.workspace = 0;
+            }
+            if (active) {
+                const ImVec2 btnMax = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(btnPos.x, btnMax.y - 2.0f),
+                    ImVec2(btnMax.x, btnMax.y),
+                    toU32(p.accent));
+            }
+            ImGui::PopStyleColor(4);
+        }
+        ImGui::PopStyleVar(2);
+
+        // Правый блок быстрых переключателей: Split, Layout, Theme
+        const char* splitLabels[3] = {
+            _TR("Single", "Один вид"),
+            _TR("Split: Plots", "Сплит: Графики"),
+            _TR("Split: Table", "Сплит: Таблица")
+        };
+        const char* layoutLbl = (st.layoutPreset == 0) ? _TR("Manager", "Менеджер") : "3-Pane";
+        const char* themeLbl  = (st.theme == ThemeSolidWorksLight)
+                                ? _TR("Light", "Светлая") : _TR("Dark", "Тёмная");
+        const float fpx = ImGui::GetStyle().FramePadding.x;
+        const float rightTotalW =
+            (ImGui::CalcTextSize(splitLabels[st.centerSplit % 3]).x + fpx * 2.0f) +
+            (ImGui::CalcTextSize(layoutLbl).x + fpx * 2.0f) +
+            (ImGui::CalcTextSize(themeLbl).x + fpx * 2.0f) + 24.0f;
+        const float winRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 8.0f;
+        if (winRight - rightTotalW > ImGui::GetItemRectMax().x + 12.0f) {
+            ImGui::SameLine();
+            ImGui::SetCursorScreenPos(ImVec2(winRight - rightTotalW, ImGui::GetItemRectMin().y));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 2.0f));
+            if (ImGui::SmallButton(splitLabels[st.centerSplit % 3])) {
+                st.centerSplit = (st.centerSplit + 1) % 3;
+                uiCenterSplit = st.centerSplit;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::SmallButton(layoutLbl)) {
+                st.layoutPreset = (st.layoutPreset == 0) ? 1 : 0;
+                uiLayoutPreset = st.layoutPreset;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::SmallButton(themeLbl)) {
+                setThemeAndApply(st, st.theme == ThemeGraphiteDark ? ThemeSolidWorksLight : ThemeGraphiteDark, true);
+            }
+            ImGui::PopStyleVar();
+        }
+
+        // Тонкая разделительная линия между строкой вкладок и лентой команд
+        {
+            const float wx = ImGui::GetWindowPos().x;
+            const float wy = ImGui::GetCursorScreenPos().y + 1.0f;
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(wx, wy), ImVec2(wx + ImGui::GetWindowWidth(), wy),
+                                                toU32(p.border), 1.0f);
+            ImGui::Dummy(ImVec2(0.0f, 3.0f));
+        }
+
+        // --- Нижняя строка CommandManager: команды активной вкладки ---
+        if (cmTab == 0) {
+            // Модель
+            if (toolbarButton("cm_open", IconKind::Open, _TR("Open STL", "Открыть STL"), false, st.theme,
+                              _TR("Open STL model (Ctrl+O)", "Открыть STL модель (Ctrl+O)"))) {
+                openFileAction();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_sync", IconKind::Reset, _TR("Rebuild", "Перестроить"), false, st.theme,
+                              _TR("Rebuild geometry & voxel mesh", "Перестроить воксельную сетку модели"))) {
+                caeSyncGeometry();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_shot", IconKind::Camera, _TR("Capture", "Снимок"), false, st.theme,
+                              _TR("Save viewport screenshot (F5)", "Сохранить снимок окна (F5)"))) {
+                aeroScreenshotRequested = true;
+            }
+
+            drawSep(24.0f);
+
+            const bool lbmOn = lbmParams.enabled;
+            if (toolbarButton("cm_run", lbmOn ? IconKind::Pause : IconKind::Play,
+                              lbmOn ? _TR("Pause Flow", "Пауза") : _TR("Run Flow", "Запуск"),
+                              lbmOn, st.theme,
+                              _TR("Toggle LBM airflow solver", "Запуск/пауза решателя LBM"))) {
+                toggleLbmAction();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_stream", IconKind::Streamlines, _TR("Streamlines", "Линии тока"),
+                              showStreamlines, st.theme, _TR("Toggle streamlines (F3)", "Линии тока (F3)"))) {
+                showStreamlines = !showStreamlines;
+                if (showStreamlines) computeStreamlines();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_slice", IconKind::Slice, _TR("Section Slice", "Срез"),
+                              showSlicePlane, st.theme, _TR("Toggle CFD slice plane (F4)", "Срез поля (F4)"))) {
+                showSlicePlane = !showSlicePlane;
+                aeroShowSlice = showSlicePlane;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_cp", IconKind::Forces, _TR("Pressure Cp", "Давление Cp"),
+                              showPressure, st.theme, _TR("Toggle surface Cp map (F2)", "Карта давления Cp (F2)"))) {
+                showPressure = !showPressure;
+                updateVertexColors();
+            }
+
+            drawSep(24.0f);
+
+            if (toolbarButton("cm_fit", IconKind::Camera, _TR("Zoom to Fit", "Вписать"), false, st.theme,
+                              _TR("Zoom to fit model", "Вписать модель в экран"))) {
+                applyCameraPreset(6);
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_iso", IconKind::Mesh, _TR("Isometric", "Изометрия"), false, st.theme,
+                              _TR("Isometric view", "Изометрический вид"))) {
+                applyCameraPreset(5);
+            }
+        } else if (cmTab == 1) {
+            // Исследование (FEM / Study)
+            if (toolbarButton("cm_st_sync", IconKind::Open, _TR("Sync Geometry", "Геометрия"), false, st.theme)) {
+                caeSyncGeometry();
+                st.workspace = 1;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_st_mesh", IconKind::Mesh, _TR("Create Mesh", "Сетка"), false, st.theme)) {
+                st.workspace = 1;
+                caeView().studySel = CAE_STUDY_MESH;
+                caeBuildMesh();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_st_solve", IconKind::Play, _TR("Run Study", "Рассчитать"), false, st.theme,
+                              _TR("Solve FEM study (Ctrl+Enter)", "Выполнить расчёт МКЭ (Ctrl+Enter)"))) {
+                st.workspace = 1;
+                if (ImGui::GetIO().BackendPlatformUserData != nullptr) caeSolveStartAsync(true);
+                else caeSolve(true);
+            }
+            drawSep(24.0f);
+            if (toolbarButton("cm_st_mat", IconKind::Solver, _TR("Material", "Материал"),
+                              st.workspace == 1 && caeView().studySel == CAE_STUDY_MATERIALS, st.theme)) {
+                st.workspace = 1; caeView().studySel = CAE_STUDY_MATERIALS;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_st_res", IconKind::Spreadsheet, _TR("Results", "Результаты"),
+                              st.workspace == 2, st.theme)) {
+                st.workspace = 2;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_st_csv", IconKind::Apply, _TR("Export CSV", "Экспорт CSV"), false, st.theme)) {
+                caeExportCSV();
+            }
+        } else if (cmTab == 2) {
+            // Поток (LBM)
+            const bool lbmOn = lbmParams.enabled;
+            if (toolbarButton("cm_lbm_run", lbmOn ? IconKind::Pause : IconKind::Play,
+                              lbmOn ? _TR("Pause", "Пауза") : _TR("Run", "Пуск"), lbmOn, st.theme)) {
+                toggleLbmAction();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_step", IconKind::Step, _TR("Step", "Шаг"), false, st.theme)) {
+                if (!lbmInitialized) initLBM();
+                if (lbmInitialized) stepLBMCPU(1);
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_rst", IconKind::Reset, _TR("Reset", "Сброс"), false, st.theme)) {
+                if (lbmInitialized) shutdownLBM();
+                if (!g_vertices.empty()) lbmActivateWithPrecompute(8);
+                computeStreamlines();
+                updateVertexColors();
+            }
+            drawSep(24.0f);
+            if (toolbarButton("cm_lbm_str", IconKind::Streamlines, _TR("Streams", "Линии"), showStreamlines, st.theme)) {
+                showStreamlines = !showStreamlines;
+                if (showStreamlines) computeStreamlines();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_prt", IconKind::Particles, _TR("Particles", "Частицы"), aeroShowStreaklines, st.theme)) {
+                aeroShowStreaklines = !aeroShowStreaklines;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_vrt", IconKind::Vortex, _TR("Vortices", "Вихри"),
+                              aeroShowVortices || aeroShowVortexTubes, st.theme)) {
+                const bool nv = !(aeroShowVortices || aeroShowVortexTubes);
+                aeroShowVortices = nv;
+                aeroShowVortexTubes = nv;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_slc", IconKind::Slice, _TR("Slice", "Срез"), showSlicePlane, st.theme)) {
+                showSlicePlane = !showSlicePlane;
+                aeroShowSlice = showSlicePlane;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_lbm_cp", IconKind::Forces, "Cp", showPressure, st.theme)) {
+                showPressure = !showPressure;
+                updateVertexColors();
+            }
+            drawSep(24.0f);
+            if (toolbarButton("cm_lbm_set", IconKind::Solver, _TR("Solver Setup", "Параметры"),
+                              st.workspace == 0 && uiSelectedLeaf == 16, st.theme)) {
+                st.workspace = 0; uiSelectedLeaf = 16;
+            }
+        } else {
+            // Вид и вывод
+            auto camBtn = [&](const char* lbl, int preset) {
+                if (ImGui::SmallButton(lbl)) applyCameraPreset(preset);
+                ImGui::SameLine(0.0f, 4.0f);
+            };
+            camBtn("+X", 0); camBtn("-X", 1); camBtn("+Y", 2);
+            camBtn("-Y", 3); camBtn("+Z", 4); camBtn("Iso", 5); camBtn(_TR("Fit", "Вписать"), 6);
+            drawSep(24.0f);
+            if (toolbarButton("cm_v_model", IconKind::Mesh, _TR("Model", "Модель"), showModel, st.theme))
+                showModel = !showModel;
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_v_axes", IconKind::Split, _TR("Axes", "Оси"), showAxes, st.theme))
+                showAxes = !showAxes;
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_v_legend", IconKind::Spreadsheet, _TR("Legend", "Шкала"), showColorLegend, st.theme))
+                showColorLegend = !showColorLegend;
+        }
+        ImGui::NewLine();
+        return;
+    }
+
+    // Компактный однострочный fallback (если toolbarH < 48px)
+    if (toolbarButton("tb_open", IconKind::Open, _TR("Open", "Открыть"), false, st.theme,
+                      _TR("Open STL model (Ctrl+O)", "Открыть STL модель (Ctrl+O)"))) {
+        openFileAction();
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (toolbarButton("tb_shot", IconKind::Camera, nullptr, false, st.theme,
+                      _TR("Screenshot (F5)", "Скриншот (F5)"))) {
+        aeroScreenshotRequested = true;
+    }
+    drawSep(22.0f);
+    const bool lbmOn = lbmParams.enabled;
+    if (toolbarButton("tb_run", lbmOn ? IconKind::Pause : IconKind::Play,
+                      lbmOn ? _TR("Pause", "Пауза") : _TR("Run", "Пуск"),
+                      lbmOn, st.theme)) {
+        toggleLbmAction();
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (toolbarButton("tb_slice", IconKind::Slice, _TR("Slice", "Срез"), showSlicePlane, st.theme)) {
         showSlicePlane = !showSlicePlane;
         aeroShowSlice = showSlicePlane;
     }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_stream", IconKind::Streamlines, _TR("Streams", "Линии"), showStreamlines, st.theme,
-                      _TR("Toggle streamlines (F3)", "Показать/скрыть линии тока (F3)"))) {
+    ImGui::SameLine(0.0f, 4.0f);
+    if (toolbarButton("tb_stream", IconKind::Streamlines, _TR("Streams", "Линии"), showStreamlines, st.theme)) {
         showStreamlines = !showStreamlines;
         if (showStreamlines) computeStreamlines();
     }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_cp", IconKind::Forces, "Cp", showPressure, st.theme,
-                      _TR("Toggle surface Cp pressure map (F2)", "Карта давления Cp на поверхности (F2)"))) {
+    ImGui::SameLine(0.0f, 4.0f);
+    if (toolbarButton("tb_cp", IconKind::Forces, "Cp", showPressure, st.theme)) {
         showPressure = !showPressure;
         updateVertexColors();
     }
-
-    sep();
-
-    // Split View (как Split Horizontal в ParaView)
-    const char* splitLabels[3] = {
-        _TR("Single", "Один вид"),
-        _TR("Split: Plots", "Сплит: Графики"),
-        _TR("Split: Table", "Сплит: Таблица")
-    };
-    if (toolbarButton("tb_split", IconKind::Split, splitLabels[st.centerSplit % 3],
-                      st.centerSplit > 0, st.theme,
-                      _TR("Split viewport with Convergence plots or SpreadSheet table",
-                          "Разделить центр: 3D-вид + графики сходимости или таблица SpreadSheet"))) {
-        st.centerSplit = (st.centerSplit + 1) % 3;
-        uiCenterSplit = st.centerSplit;
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_layout", IconKind::Spreadsheet,
-                      st.layoutPreset == 0 ? "ParaView" : "3-Pane",
-                      st.layoutPreset == 0, st.theme,
-                      _TR("Switch layout: ParaView (Pipeline+Props left) / 3-Pane",
-                          "Сменить компоновку: ParaView (Pipeline+Свойства слева) / 3 колонки"))) {
-        st.layoutPreset = (st.layoutPreset == 0) ? 1 : 0;
-        uiLayoutPreset = st.layoutPreset;
-    }
-    ImGui::SameLine(0.0f, 3.0f);
-    if (toolbarButton("tb_theme", IconKind::Theme,
-                      st.theme == ThemeParaViewLight ? _TR("Light", "Светлая") : _TR("Dark", "Тёмная"),
-                      st.theme == ThemeParaViewLight, st.theme,
-                      _TR("Toggle Graphite Dark / ParaView Light theme",
-                          "Переключить тему: Graphite Dark / ParaView Light"))) {
-        setThemeAndApply(st, st.theme == ThemeGraphiteDark ? ThemeParaViewLight : ThemeGraphiteDark, true);
-    }
-
-    // Принудительно завершаем линию, чтобы не падать на ImGui::SameLine перед End
     ImGui::NewLine();
 }
 
-// Pipeline Browser в стиле ParaView (источники и производные фильтры с глазками).
+// Дерево FeatureManager для рабочего пространства «Модель».
 inline void drawPipelineBrowser(UiLayoutState& st) {
     char modelLabel[128];
     if (!g_vertices.empty()) {
         std::string shortName = aeroModelPath;
         const size_t slash = shortName.find_last_of("/\\");
         if (slash != std::string::npos) shortName = shortName.substr(slash + 1);
-        if (shortName.empty()) shortName = _TR("Model", "Модель");
+        if (shortName.empty()) shortName = _TR("Part1", "Деталь1");
         std::snprintf(modelLabel, sizeof(modelLabel), "%s (%.3f m)", shortName.c_str(), maxDim);
     } else {
         std::snprintf(modelLabel, sizeof(modelLabel), "%s", _TR("No geometry loaded", "Нет геометрии"));
     }
 
-    if (pipelineRow("pl_model", 0, IconKind::Open, modelLabel, uiSelectedLeaf == 15,
+    if (pipelineRow("pl_model", 0, IconKind::Mesh, modelLabel, uiSelectedLeaf == 15,
                     true, &showModel, st.theme, g_vertices.empty() ? 0 : 1)) {
         uiSelectedLeaf = 15;
     }
 
     char voxLabel[96];
     std::snprintf(voxLabel, sizeof(voxLabel), "%s (%dx%dx%d)",
-                  _TR("Voxel / SDF", "Воксель / SDF"), g_voxNx, g_voxNy, g_voxNz);
+                  _TR("Voxel Domain", "Расчётный домен"), g_voxNx, g_voxNy, g_voxNz);
     if (pipelineRow("pl_voxel", 1, IconKind::Mesh, voxLabel, uiSelectedLeaf == 14,
                     true, &showObstacle, st.theme, g_voxNx > 0 ? 1 : 0)) {
         uiSelectedLeaf = 14;
@@ -265,7 +451,7 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
     const char* modeName = (lbmParams.collisionMode == 2) ? "MRT+WALE"
                          : (lbmParams.collisionMode == 1) ? "TRT"
                          : (lbmParams.collisionMode == 3) ? "Reg" : "BGK";
-    std::snprintf(lbmLabel, sizeof(lbmLabel), "LBM [%s] %dx%dx%d", modeName, lbmNx, lbmNy, lbmNz);
+    std::snprintf(lbmLabel, sizeof(lbmLabel), "Flow LBM [%s] %dx%dx%d", modeName, lbmNx, lbmNy, lbmNz);
     int lbmStatus = lbmInitialized ? (lbmParams.enabled ? 2 : 1) : 0;
     if (lbmNegativePops > 0 || lbmBadPops > 0 || lbmULimited > 0) lbmStatus = 3;
     char stepBadge[24];
@@ -301,7 +487,7 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
     if (showPressure != prevPressure) updateVertexColors();
 
     bool prevSlice = showSlicePlane;
-    if (pipelineRow("pl_slice", 2, IconKind::Slice, _TR("Field Slice (|V|/p)", "Срез поля (|V|/p)"),
+    if (pipelineRow("pl_slice", 2, IconKind::Slice, _TR("Section Plot (|V|/p)", "Срез поля (|V|/p)"),
                     uiSelectedLeaf == 25, true, &showSlicePlane, st.theme, 0)) {
         uiSelectedLeaf = 25;
     }
@@ -309,20 +495,20 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
 
     bool prevStreams = showStreamlines;
     char stLabel[64];
-    std::snprintf(stLabel, sizeof(stLabel), "%s (%d)", _TR("Streamlines", "Линии тока"), numStreamlines);
+    std::snprintf(stLabel, sizeof(stLabel), "%s (%d)", _TR("Flow Trajectories", "Линии тока"), numStreamlines);
     if (pipelineRow("pl_streams", 2, IconKind::Streamlines, stLabel, uiSelectedLeaf == 12,
                     true, &showStreamlines, st.theme, 0)) {
         uiSelectedLeaf = 12;
     }
     if (showStreamlines != prevStreams && showStreamlines) computeStreamlines();
 
-    if (pipelineRow("pl_parts", 2, IconKind::Particles, _TR("Particle Streaklines", "Треки частиц"),
+    if (pipelineRow("pl_parts", 2, IconKind::Particles, _TR("Particle Traces", "Треки частиц"),
                     uiSelectedLeaf == 6, true, &aeroShowStreaklines, st.theme, 0)) {
         uiSelectedLeaf = 6;
     }
 
     bool vortexToggle = aeroShowVortices || aeroShowVortexTubes;
-    if (pipelineRow("pl_vortex", 2, IconKind::Vortex, _TR("Vortices (Q / Tubes)", "Вихри (Q / трубки)"),
+    if (pipelineRow("pl_vortex", 2, IconKind::Vortex, _TR("Vortex Cores (Q)", "Вихри (Q-критерий)"),
                     uiSelectedLeaf == 6, true, &vortexToggle, st.theme, 0)) {
         uiSelectedLeaf = 6;
     }
@@ -331,13 +517,13 @@ inline void drawPipelineBrowser(UiLayoutState& st) {
         aeroShowVortexTubes = vortexToggle;
     }
 
-    if (pipelineRow("pl_flow", 1, IconKind::Play, _TR("Flow & Boundary Conditions", "Поток и ГУ"),
+    if (pipelineRow("pl_flow", 1, IconKind::Play, _TR("Boundary Conditions", "Поток и граничные условия"),
                     uiSelectedLeaf == 9, false, nullptr, st.theme, 0)) {
         uiSelectedLeaf = 9;
     }
 }
 
-// Снэпшот ключевых параметров для индикации кнопки Apply в Properties (как в ParaView).
+// Снэпшот ключевых параметров для PropertyManager.
 struct PropertiesSnapshot {
     bool  valid = false;
     float flowSpeed = 0.0f;
@@ -388,7 +574,7 @@ inline PropertiesSnapshot& propertiesSnapshot() {
     return s;
 }
 
-// Заголовочная панель Properties в стиле ParaView: кнопки Apply / Reset / Help.
+// Заголовочная панель PropertyManager в стиле SolidWorks (OK / Отмена + статус).
 inline void drawPropertiesActionBar(int workspace, int themeId) {
     PropertiesSnapshot& snap = propertiesSnapshot();
     const ThemePalette& p = themePalette(themeId);
@@ -399,7 +585,7 @@ inline void drawPropertiesActionBar(int workspace, int themeId) {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.applyHover);
         ImGui::PushStyleColor(ImGuiCol_Text, p.textOnAccent);
     }
-    if (ImGui::Button(_TR("Apply", "Применить"), ImVec2(92.0f, 0.0f))) {
+    if (ImGui::Button(_TR("Apply", "Применить"), ImVec2(96.0f, 24.0f))) {
         if (workspace == 0) {
             updateFlowParams();
             if (snap.voxelRes != voxelResolution && !g_vertices.empty()) {
@@ -424,12 +610,12 @@ inline void drawPropertiesActionBar(int workspace, int themeId) {
     }
     if (isDirty) ImGui::PopStyleColor(3);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", _TR("Apply modified solver, flow or display parameters (re-syncs LBM & streamlines)",
-                                    "Применить параметры потока/LBM/линий тока (переинициализирует расчёт при изменении сетки или ГУ)"));
+        ImGui::SetTooltip("%s", _TR("Apply modified solver, flow or display parameters",
+                                    "Применить изменённые параметры сетки, решателя или визуализации"));
     }
 
     ImGui::SameLine(0.0f, 4.0f);
-    if (ImGui::Button(_TR("Reset", "Сбросить"), ImVec2(76.0f, 0.0f))) {
+    if (ImGui::Button(_TR("Reset", "Сбросить"), ImVec2(80.0f, 24.0f))) {
         if (workspace == 0 && snap.valid) {
             flowSpeed = snap.flowSpeed;
             flowAzimuth = snap.flowAzimuth;
@@ -446,7 +632,7 @@ inline void drawPropertiesActionBar(int workspace, int themeId) {
             snap.capture();
         }
     }
-    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SameLine(0.0f, 8.0f);
     if (isDirty) {
         ImGui::TextColored(p.warnCol, "%s", _TR("Modified", "Изменено"));
     } else {
@@ -455,14 +641,13 @@ inline void drawPropertiesActionBar(int workspace, int themeId) {
     ImGui::Separator();
 }
 
-// Вторичный вид в центре при Split View (3D | Сходимость или 3D | SpreadSheet).
+// Вторичный вид в центре при Split View (3D | Сходимость или 3D | Таблица).
 inline void drawSecondaryCenterView(UiLayoutState& st) {
     const ThemePalette& p = themePalette(st.theme);
     const int n = timelapseFrameCount();
     if (st.centerSplit == 1) {
-        // --- Режим Графики сходимости (LBM + Силы) ---
         ImGui::TextColored(p.textMuted, "%s (%d %s)",
-                           _TR("Live Convergence & Forces", "Мониторинг сходимости и сил"),
+                           _TR("Convergence and forces", "Мониторинг сходимости и сил"),
                            n, _TR("frames", "кадров"));
         ImGui::Separator();
         const int maxPts = 240;
@@ -477,20 +662,20 @@ inline void drawSecondaryCenterView(UiLayoutState& st) {
             vRes.push_back(f.residualRho);
             vVmax.push_back(f.lbmVmax);
         }
-        const float ch = std::max(54.0f, (ImGui::GetContentRegionAvail().y - 108.0f) / 4.0f);
-        drawEngineeringPlot(_TR("|Drag|", "|Сопр.|"), vDrag.data(), (int)vDrag.size(),
-                            IM_COL32(235, 110, 95, 255), ch, st.theme, "N");
-        drawEngineeringPlot(_TR("Lift Y", "Подъёмная Y"), vLift.data(), (int)vLift.size(),
-                            IM_COL32(235, 185, 80, 255), ch, st.theme, "N");
+        const float ch = std::max(56.0f, (ImGui::GetContentRegionAvail().y - 108.0f) / 4.0f);
+        // Один ведущий акцент (p.accent), остальные серии в спокойных нейтрально-семантических тонах
         drawEngineeringPlot(_TR("Residual RMS", "Остаток RMS"), vRes.data(), (int)vRes.size(),
-                            IM_COL32(105, 175, 245, 255), ch, st.theme, "");
+                            toU32(p.accent), ch, st.theme, "");
+        drawEngineeringPlot(_TR("|Drag|", "|Сопр.|"), vDrag.data(), (int)vDrag.size(),
+                            toU32(p.errCol), ch, st.theme, "N");
+        drawEngineeringPlot(_TR("Lift Y", "Подъёмная Y"), vLift.data(), (int)vLift.size(),
+                            toU32(p.okCol), ch, st.theme, "N");
         drawEngineeringPlot(_TR("Max |V|", "Макс. |V|"), vVmax.data(), (int)vVmax.size(),
-                            IM_COL32(95, 200, 125, 255), ch, st.theme, "m/s");
+                            toU32(p.textMuted), ch, st.theme, "m/s");
     } else {
-        // --- Режим SpreadSheet View (как в ParaView) ---
         ImGui::TextColored(p.textMuted, "%s",
-                           _TR("SpreadSheet View — LBM & Forces Telemetry",
-                               "SpreadSheet View — таблица величин LBM и сил"));
+                           _TR("Telemetry table — LBM and forces",
+                               "Таблица величин — LBM и аэродинамические силы"));
         ImGui::Separator();
         const ImGuiTableFlags tf = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                    ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable;
@@ -523,32 +708,99 @@ inline void drawSecondaryCenterView(UiLayoutState& st) {
     }
 }
 
-// Оверлеи 3D-вьюпорта в стиле ParaView: XYZ-ориентатор (левый низ) и Colorbar (правый низ).
+// Оверлеи 3D-вьюпорта SolidWorks:
+//   1) Heads-up View Toolbar сверху по центру вьюпорта
+//   2) Триада осей XYZ в левом нижнем углу
+//   3) Инженерная цветовая шкала (Colorbar) справа снизу
 inline void drawViewportOverlays(const UiRect& vp, int themeId) {
     if (!vp.valid() || vp.w < 140.0f || vp.h < 140.0f) return;
+    const ThemePalette& p = themePalette(themeId);
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
-    // 1) Угловой 3D XYZ-ориентатор (Orientation Axes)
-    if (showAxes) {
-        const ImVec2 gizmoPos(vp.x + 44.0f, vp.y + vp.h - 44.0f);
-        drawOrientationGizmo(dl, gizmoPos, 26.0f, yaw, pitch, themeId);
+    // 1) SolidWorks Heads-up View Toolbar (внутри 3D-окна, сверху по центру)
+    if (vp.w >= 400.0f && vp.h >= 220.0f) {
+        const float barW = 356.0f;
+        const float barH = 32.0f;
+        const float bx = vp.x + (vp.w - barW) * 0.5f;
+        const float by = vp.y + 8.0f;
+
+        ImGui::SetNextWindowPos(ImVec2(bx, by));
+        ImGui::SetNextWindowSize(ImVec2(barW, barH));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(barW, barH), ImVec2(barW, barH));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, p.overlayBg);
+        ImGui::PushStyleColor(ImGuiCol_Border, p.overlayBorder);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
+        const ImGuiWindowFlags hf = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar |
+                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                    ImGuiWindowFlags_NoNav;
+        if (ImGui::Begin("##SwHeadsUpToolbar", nullptr, hf)) {
+            if (toolbarButton("hu_fit", IconKind::Camera, _TR("Fit", "Вписать"), false, themeId,
+                              _TR("Zoom to fit model", "Вписать модель в экран"))) {
+                applyCameraPreset(6);
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::SmallButton("Iso")) applyCameraPreset(5);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _TR("Isometric view", "Изометрия"));
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::SmallButton("+X")) applyCameraPreset(0);
+            ImGui::SameLine(0.0f, 2.0f);
+            if (ImGui::SmallButton("+Y")) applyCameraPreset(2);
+            ImGui::SameLine(0.0f, 2.0f);
+            if (ImGui::SmallButton("+Z")) applyCameraPreset(4);
+
+            ImGui::SameLine(0.0f, 8.0f);
+            if (toolbarButton("hu_cp", IconKind::Forces, nullptr, showPressure, themeId,
+                              _TR("Surface Cp (F2)", "Давление Cp (F2)"))) {
+                showPressure = !showPressure;
+                updateVertexColors();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("hu_sl", IconKind::Slice, nullptr, showSlicePlane, themeId,
+                              _TR("Section slice (F4)", "Срез поля (F4)"))) {
+                showSlicePlane = !showSlicePlane;
+                aeroShowSlice = showSlicePlane;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("hu_st", IconKind::Streamlines, nullptr, showStreamlines, themeId,
+                              _TR("Streamlines (F3)", "Линии тока (F3)"))) {
+                showStreamlines = !showStreamlines;
+                if (showStreamlines) computeStreamlines();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("hu_ax", IconKind::Split, nullptr, showAxes, themeId,
+                              _TR("Coordinate triad", "Триада осей"))) {
+                showAxes = !showAxes;
+            }
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
     }
 
-    // 2) Инженерный Colorbar
+    // 2) Триада осей XYZ в левом нижнем углу 3D-вида
+    if (showAxes) {
+        const ImVec2 gizmoPos(vp.x + 44.0f, vp.y + vp.h - 44.0f);
+        drawOrientationGizmo(dl, gizmoPos, 24.0f, yaw, pitch, themeId);
+    }
+
+    // 3) Инженерная шкала значений (Colorbar)
     if (showColorLegend && !g_vertices.empty() && vp.w > 260.0f && vp.h > 260.0f &&
         (showSlicePlane || showStreamlines || showPressure)) {
-        const ThemePalette& p = themePalette(themeId);
-        const float barW = 16.0f, barH = 164.0f;
+        const float barW = 16.0f, barH = 160.0f;
         const float x0 = vp.x + vp.w - 92.0f;
-        const float y0 = vp.y + vp.h - barH - 26.0f;
-        const ImVec2 box0(x0 - 10.0f, y0 - 26.0f);
-        const ImVec2 box1(x0 + barW + 66.0f, y0 + barH + 14.0f);
-        dl->AddRectFilled(box0, box1, toU32(p.overlayBg), 3.0f);
-        dl->AddRect(box0, box1, toU32(p.overlayBorder), 3.0f);
+        const float y0 = vp.y + vp.h - barH - 24.0f;
+        const ImVec2 box0(x0 - 8.0f, y0 - 24.0f);
+        const ImVec2 box1(x0 + barW + 64.0f, y0 + barH + 12.0f);
+        dl->AddRectFilled(box0, box1, toU32(p.overlayBg), 4.0f);
+        dl->AddRect(box0, box1, toU32(p.overlayBorder), 4.0f);
 
         const char* title = showPressure && !showSlicePlane && !showStreamlines
                             ? "Cp" : _TR("|V| (m/s)", "|V| (м/с)");
-        dl->AddText(ImVec2(x0 - 4.0f, y0 - 20.0f), toU32(p.textPrimary), title);
+        dl->AddText(ImVec2(x0 - 2.0f, y0 - 20.0f), toU32(p.textPrimary), title);
 
         const int segs = 32;
         for (int i = 0; i < segs; ++i) {
@@ -586,7 +838,7 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
                         ImVec2(x0 + barW + 4.0f, y0 + (barH * k) / 4.0f), toU32(p.borderStrong));
             char lbl[32];
             std::snprintf(lbl, sizeof(lbl), "%.2f", val);
-            dl->AddText(ImVec2(x0 + barW + 7.0f, ty), toU32(p.textPrimary), lbl);
+            dl->AddText(ImVec2(x0 + barW + 8.0f, ty), toU32(p.textPrimary), lbl);
         }
     }
 }

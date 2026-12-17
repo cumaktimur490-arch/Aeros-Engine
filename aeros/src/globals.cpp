@@ -35,7 +35,7 @@ bool showSlicePlane  = true;
 bool showColorLegend = true;
 bool autoRotate      = false;
 
-glm::vec3 bgColor        = glm::vec3(0.12f, 0.14f, 0.18f);
+glm::vec3 bgColor        = glm::vec3(0.85f, 0.89f, 0.94f);
 glm::vec3 bboxColor      = glm::vec3(0.3f, 0.3f, 0.3f);
 glm::vec3 obstacleColor  = glm::vec3(0.2f, 0.5f, 0.9f);
 glm::vec3 groundColor    = glm::vec3(0.15f, 0.15f, 0.18f);
@@ -390,8 +390,8 @@ int  uiSelectedLeaf = 9;    // «Поток и граничные условия
 int  uiTreeW        = 296;
 int  uiPropsW       = 440;
 int  uiBottomH      = 200;
-int  uiTheme        = 0;    // 0 = Engineering Graphite (Dark), 1 = ParaView Classic (Light)
-int  uiLayoutPreset = 0;    // 0 = ParaView Stacked, 1 = 3-Column CAE
+int  uiTheme        = 1;    // 0 = Graphite Dark, 1 = SolidWorks Light (default)
+int  uiLayoutPreset = 0;    // 0 = SolidWorks Manager (слева Feature+Property), 1 = 3-Column CAE
 bool uiShowToolbar  = true;
 int  uiCenterSplit  = 0;
 float uiPipelineFrac    = 0.40f;

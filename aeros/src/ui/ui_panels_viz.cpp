@@ -332,11 +332,11 @@ if (uiSelectedLeaf == 13 && ImGui::CollapsingHeader(_TR("Pressure & Forces", "Д
                                   ImVec2(barPos.x + barW * t1 + 0.6f, barPos.y + barH),
                                   IM_COL32((int)(c.x * 255.0f), (int)(c.y * 255.0f), (int)(c.z * 255.0f), 255));
             }
-            dl->AddRect(barPos, ImVec2(barPos.x + barW, barPos.y + barH), IM_COL32(120, 126, 140, 255));
+            dl->AddRect(barPos, ImVec2(barPos.x + barW, barPos.y + barH), ImGui::GetColorU32(ImGuiCol_Border));
             if (lo < 0.0f && hi > 0.0f) {
                 float zx = barPos.x + barW * (0.0f - lo) / (hi - lo);
                 dl->AddLine(ImVec2(zx, barPos.y - 2.0f), ImVec2(zx, barPos.y + barH + 2.0f),
-                            IM_COL32(255, 255, 255, 210), 1.4f);
+                            ImGui::GetColorU32(ImGuiCol_Text), 1.4f);
             }
             ImGui::Dummy(ImVec2(barW, barH));
             ImGui::Text("Cp: %.2f (%s)   0 (%s)   +%.2f (%s)", lo, _TR("suction", "разрежение"),

@@ -494,7 +494,7 @@ if (L.toolbarVisible && L.toolbar.valid()) {
 if (L.tree.valid()) {
     char treeTitle[192];
     if (uiSt.layoutPreset == 0 && uiSt.workspace == 0)
-        std::snprintf(treeTitle, sizeof(treeTitle), "%s", _TR("Pipeline Browser", "Конвейер данных"));
+        std::snprintf(treeTitle, sizeof(treeTitle), "%s", _TR("FeatureManager", "Дерево построения"));
     else
         std::snprintf(treeTitle, sizeof(treeTitle), "%s — %s",
                       _TR("Project", "Проект"), uiWorkspaceName(uiSt.workspace));
@@ -535,15 +535,15 @@ if (L.props.valid()) {
 
     if (!g_vertices.empty()) {
         const glm::vec3 modelSize = maxBB - minBB;
-        ImGui::TextColored(pal.textMuted, "%d %s  ·  %dx%dx%d  ·  %.2f×%.2f×%.2f m  ·  Re %.0f",
+        ImGui::TextColored(pal.textMuted, "%d %s | %dx%dx%d | %.2f×%.2f×%.2f m | Re %.0f",
                            modelVertexCount / 3, _TR("tris", "треуг."),
                            g_voxNx, g_voxNy, g_voxNz,
                            modelSize.x, modelSize.y, modelSize.z, aeroReNumber);
         const VoxelPlan plan = voxelPlan(modelSize, voxelResolution, membudget::budgetBytes());
         if (!plan.fits) {
             ImGui::TextColored(pal.errCol, "%s",
-                               _TR("Grid exceeds memory budget — lower resolution in Voxel Mesh.",
-                                   "Сетка превышает бюджет памяти — снизьте разрешение в «Воксельная сетка»."));
+                               _TR("Grid exceeds memory budget — lower resolution in Voxel Mesh",
+                                   "Сетка превышает бюджет памяти — снизьте разрешение в «Воксельная сетка»"));
         }
         if (!g_voxelThinWarning.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.warnCol);
@@ -640,9 +640,10 @@ if (L.bottom.valid()) {
                     float ch = (avail.y - 40.0f) / 3.0f;
                     if (ch < 16.0f) ch = 16.0f;
                     if (ch > 96.0f) ch = 96.0f;
-                    drawTLChart(_TR("residual RMS drho", "остаток RMS drho"), tlValResidual, IM_COL32(230, 170, 220, 255), ch);
-                    drawTLChart(_TR("lift Y, N", "подъёмная Y, Н"), tlValLiftY, IM_COL32(255, 200, 110, 255), ch);
-                    drawTLChart(_TR("LBM anomalies", "аномалии LBM"), tlValLbmAnomaly, IM_COL32(255, 160, 60, 255), ch);
+                    const aeroui::ThemePalette& palMon = aeroui::themePalette(uiSt.theme);
+                    drawTLChart(_TR("residual RMS drho", "остаток RMS drho"), tlValResidual, aeroui::toU32(palMon.accent), ch);
+                    drawTLChart(_TR("lift Y, N", "подъёмная Y, Н"), tlValLiftY, aeroui::toU32(palMon.okCol), ch);
+                    drawTLChart(_TR("LBM anomalies", "аномалии LBM"), tlValLbmAnomaly, aeroui::toU32(palMon.warnCol), ch);
                     ImGui::EndChild();
                     if (monW < avail.x) {
                         ImGui::SameLine();
@@ -771,14 +772,15 @@ aeroui::drawViewportOverlays(L.viewport, uiSt.theme);
         ImGui::SetNextWindowSize(ImVec2(760, 220), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos(ImVec2(12, (float)(display_h > 260 ? display_h - 260 : 12)), ImGuiCond_FirstUseEver);
         if (ImGui::Begin(_TR("Journal (F9)", "Журнал (F9)"), nullptr, ImGuiWindowFlags_NoCollapse)) {
+            const aeroui::ThemePalette& palOvl = aeroui::themePalette(uiSt.theme);
             int n = debugLogRecentCount();
             if (n > 14) n = 14;
             for (int i = n - 1; i >= 0; --i) {
                 std::string line = debugLogRecent(i);
-                ImVec4 col = ImVec4(0.85f, 0.85f, 0.85f, 1.0f);
-                if (line.find("[ERROR]") != std::string::npos) col = ImVec4(1.0f, 0.35f, 0.25f, 1.0f);
-                else if (line.find("[WARN ") != std::string::npos) col = ImVec4(1.0f, 0.75f, 0.25f, 1.0f);
-                else if (line.find("[ACTION]") != std::string::npos) col = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
+                ImVec4 col = palOvl.textPrimary;
+                if (line.find("[ERROR]") != std::string::npos) col = palOvl.errCol;
+                else if (line.find("[WARN ") != std::string::npos) col = palOvl.warnCol;
+                else if (line.find("[ACTION]") != std::string::npos) col = palOvl.accent;
                 ImGui::TextColored(col, "%s", line.c_str());
             }
             if (n == 0) ImGui::Text("%s", _TR("Journal is empty", "Журнал пуст"));

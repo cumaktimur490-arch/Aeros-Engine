@@ -25,6 +25,7 @@
 // Сводка результатов — используется и в дереве исследования, и во вкладке «Результаты».
 void caeDrawResultsSummary(const StudyProject& pr, const StudyUnits& u) {
     const StudyResults& r = pr.results;
+    const aeroui::ThemePalette& pal = aeroui::themePalette(uiTheme);
     ImGui::TextUnformatted(_TR("Results", "Результаты"));
     ImGui::Text("%s: %s", _TR("Status", "Статус"), studyStatusName(r.status));
     if (!r.valid) {
@@ -48,7 +49,7 @@ void caeDrawResultsSummary(const StudyProject& pr, const StudyUnits& u) {
         if (pr.material().yieldStrength > 0.0 && r.maxVonMises > 0.0) {
             const double sf = pr.material().yieldStrength / r.maxVonMises;
             std::snprintf(b, sizeof(b), "%s: %.3f", _TR("Safety factor (yield/vonMises)", "Запас (текучесть/фон Мизес)"), sf);
-            ImGui::TextColored(sf < 1.0 ? ImVec4(1.0f, 0.4f, 0.35f, 1.0f) : ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "%s", b);
+            ImGui::TextColored(sf < 1.0 ? pal.errCol : pal.okCol, "%s", b);
             if (sf < 1.0)
                 ImGui::TextWrapped("%s", _TR("von Mises exceeds the yield strength: the LINEAR solution is not valid "
                                              "there, a nonlinear analysis is required.",
@@ -61,7 +62,7 @@ void caeDrawResultsSummary(const StudyProject& pr, const StudyUnits& u) {
         if (r.appliedLoadSum > 0.0) {
             const double err = std::fabs(r.reactionResultant - r.appliedLoadSum) / r.appliedLoadSum * 100.0;
             std::snprintf(b, sizeof(b), "%s: %.3f %%", _TR("Equilibrium check |R|-|F| / |F|", "Проверка равновесия |R|-|F| / |F|"), err);
-            ImGui::TextColored(err > 2.0 ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(0.75f, 0.85f, 0.9f, 1.0f), "%s", b);
+            ImGui::TextColored(err > 2.0 ? pal.warnCol : pal.textMuted, "%s", b);
         }
     } else if (r.analysis == StudyAnalysis::Modal) {
         ImGui::Text("%s: %zu", _TR("Natural modes computed", "Найдено собственных форм"), r.modalFrequenciesHz.size());
@@ -89,12 +90,12 @@ void caeDrawResultsSummary(const StudyProject& pr, const StudyUnits& u) {
         caeTextSI(_TR("Total heat rate", "Суммарный поток"), r.totalHeatRate, u.power, unitNamePower(pr.units));
     }
     if (!r.errorMessage.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", r.errorMessage.c_str());
+        ImGui::TextColored(pal.errCol, "%s", r.errorMessage.c_str());
     if (!r.warnings.empty()) {
         ImGui::Separator();
         ImGui::TextUnformatted(_TR("Solver warnings", "Предупреждения решателя"));
         for (const std::string& w : r.warnings)
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "* %s", w.c_str());
+            ImGui::TextColored(pal.warnCol, "* %s", w.c_str());
     }
 }
 
@@ -267,8 +268,9 @@ void caeDrawResultsProps() {
                 v.probeValid = got;
                 v.probeValue = got ? val : 0.0;
                 if (got) {
+                    const aeroui::ThemePalette& palR = aeroui::themePalette(uiTheme);
                     std::snprintf(b, sizeof(b), "%s = %.6g %s", fi->name, unitToDisplay(val, usize), unit);
-                    ImGui::TextColored(ImVec4(0.45f, 0.9f, 1.0f, 1.0f), "%s", b);
+                    ImGui::TextColored(palR.accent, "%s", b);
                     std::snprintf(b, sizeof(b), "%s: (%.6g, %.6g, %.6g) м", _TR("Point", "Точка"),
                                   v.probeX, v.probeY, v.probeZ);
                     ImGui::TextUnformatted(b);
@@ -276,7 +278,7 @@ void caeDrawResultsProps() {
                                   resultScaleT(v.scale, val));
                     ImGui::TextUnformatted(b);
                 } else {
-                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s",
+                    ImGui::TextColored(aeroui::themePalette(uiTheme).warnCol, "%s",
                                        _TR("point is outside the body or the field is not computed",
                                            "точка вне тела или поле не рассчитано"));
                 }
@@ -328,7 +330,7 @@ void caeDrawResultsProps() {
             for (int j = 0; j < v.slice.nv; ++j)
             for (int i = 0; i < v.slice.nu; ++i) {
                 const size_t idx = (size_t)j * (size_t)v.slice.nu + (size_t)i;
-                ImU32 col = IM_COL32(40, 40, 44, 255);
+                ImU32 col = ImGui::GetColorU32(aeroui::themePalette(uiTheme).bgCanvas);
                 if (v.slice.valid[idx]) {
                     const float t = (float)resultScaleT(v.scale, v.slice.values[idx]);
                     const glm::vec3 c = pressureColorInRange(
@@ -339,7 +341,7 @@ void caeDrawResultsProps() {
                 dl->AddRectFilled(ImVec2(p.x + i * cell, p.y + h - (j + 1) * cell),
                                   ImVec2(p.x + (i + 1) * cell, p.y + h - j * cell), col);
             }
-            dl->AddRect(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 90));
+            dl->AddRect(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImGuiCol_Border));
             ImGui::Dummy(ImVec2(w, h));
         }
     }
@@ -509,7 +511,8 @@ void caeDrawBottomConvergence() {
                   _TR("final residual", "итоговая невязка"), pr.results.finalResidual);
     ImGui::TextUnformatted(b);
     const bool conv = pr.results.finalResidual <= pr.solver.relTolerance;
-    ImGui::TextColored(conv ? ImVec4(0.45f, 0.9f, 0.45f, 1.0f) : ImVec4(1.0f, 0.7f, 0.25f, 1.0f), "%s",
+    const aeroui::ThemePalette& palC = aeroui::themePalette(uiTheme);
+    ImGui::TextColored(conv ? palC.okCol : palC.warnCol, "%s",
                        conv ? _TR("convergence criterion is met", "критерий сходимости выполнен")
                             : _TR("convergence criterion NOT met — result is not trustworthy",
                                   "критерий сходимости НЕ выполнен — результату нельзя доверять"));
@@ -595,13 +598,14 @@ void caeDrawBottomMessages() {
     ImGui::TextDisabled("%s: %zu", _TR("Records", "Записей"), msgs.size());
     ImGui::BeginChild("##caeMsgs", ImVec2(-1, -1), false);
     const int want = filterLevel - 1;
+    const aeroui::ThemePalette& palM = aeroui::themePalette(uiTheme);
     for (long long i = (long long)msgs.size() - 1; i >= 0; --i) {
         const CaeMessage& m = msgs[(size_t)i];
         if (want >= 0 && m.level != want) continue;
-        ImVec4 col(0.80f, 0.84f, 0.88f, 1.0f);
-        const char* tag = _TR("INFO", "ИНФО");
-        if (m.level == 1) { col = ImVec4(1.0f, 0.80f, 0.28f, 1.0f); tag = _TR("WARN", "ПРЕДУПР"); }
-        if (m.level == 2) { col = ImVec4(1.0f, 0.40f, 0.34f, 1.0f); tag = _TR("ERROR", "ОШИБКА"); }
+        ImVec4 col = palM.textPrimary;
+        const char* tag = _TR("Info", "Инфо");
+        if (m.level == 1) { col = palM.warnCol; tag = _TR("Warn", "Предупр."); }
+        if (m.level == 2) { col = palM.errCol;  tag = _TR("Error", "Ошибка"); }
         ImGui::TextColored(col, "[%s][%s] %s", tag, m.category.c_str(), m.text.c_str());
     }
     if (msgs.empty())

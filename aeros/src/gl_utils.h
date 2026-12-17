@@ -40,6 +40,7 @@ void renderCFDSliceGL(unsigned int modelShaderProgram,
 void renderInterestingGL(unsigned int particleShaderProgram,
                          unsigned int lineShaderProgram,
                          const float* modelMat4, const float* viewMat4, const float* projMat4);
+void renderViewportGradientGL(const glm::vec3& bgCol, bool isLight);
 void renderMainSceneGL(unsigned int groundShaderProgram,
                        unsigned int modelShaderProgram,
                        unsigned int lineShaderProgram,

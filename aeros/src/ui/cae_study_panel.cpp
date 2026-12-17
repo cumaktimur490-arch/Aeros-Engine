@@ -232,6 +232,7 @@ void caeDrawStudyProps() {
     }
     ImGui::Text("%s: %s", _TR("Status", "Статус"), studyStatusName(pr.status));
     ImGui::Separator();
+    const aeroui::ThemePalette& palS = aeroui::themePalette(uiTheme);
 
     // ---- анализ ----
     if (v.studySel == CAE_STUDY_ANALYSIS) {
@@ -263,15 +264,14 @@ void caeDrawStudyProps() {
                                      "inverse iteration (K * phi = omega^2 * M * phi).",
                                      "Модальный анализ: собственные частоты (Гц) и формы колебаний методом "
                                      "обратных итераций подпространства (K * phi = omega^2 * M * phi)."));
-        ImGui::TextColored(ImVec4(0.75f, 0.85f, 0.95f, 1.0f), "%s",
+        ImGui::TextColored(palS.textMuted, "%s",
             _TR("Transient analysis is planned for a future release.",
                 "Нестационарный анализ запланирован для будущих версий."));
         ImGui::Separator();
         ImGui::TextUnformatted(_TR("Issues of the setup", "Замечания к постановке"));
         if (pr.issues.empty()) ImGui::TextDisabled("%s", _TR("no issues", "замечаний нет"));
         for (const StudyIssue& i : pr.issues) {
-            ImVec4 col = (i.level == StudyNodeState::Error) ? ImVec4(1.0f, 0.4f, 0.35f, 1.0f)
-                                                            : ImVec4(1.0f, 0.8f, 0.3f, 1.0f);
+            ImVec4 col = (i.level == StudyNodeState::Error) ? palS.errCol : palS.warnCol;
             ImGui::TextColored(col, "[%s] %s: %s", studyNodeStateName(i.level), i.node.c_str(), i.text.c_str());
         }
     }
@@ -420,9 +420,9 @@ void caeDrawStudyProps() {
             ImGui::Separator();
             char why[288];
             if (!m.valid(why, sizeof(why)))
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", why);
+                ImGui::TextColored(palS.errCol, "%s", why);
             else
-                ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "%s", _TR("properties are valid", "свойства корректны"));
+                ImGui::TextColored(palS.okCol, "%s", _TR("properties are valid", "свойства корректны"));
             ImGui::TextWrapped("%s", _TR("Values are stored in SI; shown in the selected display unit system.",
                                          "Значения хранятся в СИ; показаны в выбранной системе единиц."));
         }
@@ -454,7 +454,7 @@ void caeDrawStudyProps() {
                     pr.cfdLoadTotalN = 0.0;
                     caeLog(0, "FSI", "нагрузка давления CFD снята");
                 }
-                ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f),
+                ImGui::TextColored(palS.okCol,
                                    "%s: %.4g Н", _TR("CFD FSI pressure active, resultant", "Давление CFD активно, сила"),
                                    pr.cfdLoadTotalN);
             }
@@ -669,7 +669,7 @@ void caeDrawStudyProps() {
                           femMeshTolerance(m));
             ImGui::TextWrapped("%s", b);
             if (m.components > 1)
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f),
+                ImGui::TextColored(palS.errCol,
                                    "%s", _TR("the body has several disconnected parts — without constraints on each "
                                              "of them the system is singular",
                                              "тело состоит из нескольких несвязных частей — без закреплений на каждой "
@@ -700,7 +700,7 @@ void caeDrawStudyProps() {
         ImGui::InputDouble(_TR("Relative residual tolerance ||r||/||f||", "Допуск относительной невязки ||r||/||f||"),
                            &pr.solver.relTolerance, 0, 0, "%.2e");
         if (!(pr.solver.relTolerance > 0) || pr.solver.relTolerance > 1e-2) {
-            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s",
+            ImGui::TextColored(palS.errCol, "%s",
                                _TR("tolerance must be in (0 .. 1e-2]", "допуск должен быть в (0 .. 1e-2]"));
         }
         ImGui::Checkbox(_TR("Jacobi preconditioning", "Диагональное предусловливание (Jacobi)"), &pr.solver.jacobiPrecond);

@@ -86,7 +86,7 @@ inline bool uiDockBeginToolbar(const UiRect& r, float fontScale, int themeId = 0
     ImGui::SetNextWindowSizeConstraints(ImVec2(r.w, r.h), ImVec2(r.w, r.h));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bgToolbar);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
     const bool open = ImGui::Begin("##AerosToolbar", nullptr,
                                    uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -126,7 +126,7 @@ inline bool uiDockBeginStatusBar(const UiRect& r, float fontScale, int themeId =
     ImGui::SetNextWindowBgAlpha(1.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bgStatus);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
     const bool open = ImGui::Begin("##AerosStatusBar", nullptr,
                                    uiDockPanelFlags() | ImGuiWindowFlags_NoTitleBar |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -166,9 +166,9 @@ inline void uiDockDrawSplitter(const char* id, const UiRect& track, bool vertica
             const float d = vertical ? ImGui::GetIO().MouseDelta.x : -ImGui::GetIO().MouseDelta.y;
             *size = uiLayoutDragSize(*size, d, invert, minSize, maxSize);
         }
-        // подсветка ручки, чтобы было видно, за что можно тянуть
+        // спокойная линия разделителя при наведении (без свечения)
         if (hovered || active) {
-            const ImU32 col = ImGui::GetColorU32(ImVec4(0.35f, 0.62f, 0.95f, active ? 0.85f : 0.45f));
+            const ImU32 col = ImGui::GetColorU32(ImVec4(0.114f, 0.435f, 0.910f, active ? 0.90f : 0.45f));
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 p = ImGui::GetWindowPos();
             if (vertical) {
@@ -296,10 +296,10 @@ inline void uiDockEndBottom() {
 inline void uiDockStateDot(int stateKind) {
     ImVec4 col(0.55f, 0.55f, 0.55f, 1.0f);
     switch (stateKind) {
-        case 1: col = ImVec4(0.35f, 0.78f, 0.35f, 1.0f); break;  // готово
-        case 2: col = ImVec4(0.95f, 0.75f, 0.15f, 1.0f); break;  // предупреждение
-        case 3: col = ImVec4(0.92f, 0.28f, 0.24f, 1.0f); break;  // ошибка
-        case 4: col = ImVec4(0.30f, 0.62f, 0.95f, 1.0f); break;  // решено
+        case 1: col = ImVec4(0.137f, 0.490f, 0.263f, 1.0f); break;  // готово
+        case 2: col = ImVec4(0.710f, 0.408f, 0.000f, 1.0f); break;  // предупреждение
+        case 3: col = ImVec4(0.761f, 0.208f, 0.169f, 1.0f); break;  // ошибка
+        case 4: col = ImVec4(0.114f, 0.435f, 0.910f, 1.0f); break;  // решено
         default: break;                                          // не настроено
     }
     const float r = ImGui::GetFontSize() * 0.28f;
@@ -327,7 +327,7 @@ inline void uiDockLegendBar(float width, float height,
         dl->AddRectFilled(ImVec2(p.x + seg * i, p.y), ImVec2(p.x + seg * (i + 1) + 0.5f, p.y + height),
                           rampFn ? rampFn(0.5f * (t0 + t1)) : IM_COL32(128, 128, 128, 255));
     }
-    dl->AddRect(p, ImVec2(p.x + width, p.y + height), IM_COL32(255, 255, 255, 90));
+    dl->AddRect(p, ImVec2(p.x + width, p.y + height), ImGui::GetColorU32(ImGuiCol_Border));
     ImGui::Dummy(ImVec2(width, height));
     ImGui::TextUnformatted(loText ? loText : "");
     ImGui::SameLine(width * 0.55f);

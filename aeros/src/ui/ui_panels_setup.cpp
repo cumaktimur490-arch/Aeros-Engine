@@ -657,7 +657,7 @@ if (uiSelectedLeaf == 6 && ImGui::CollapsingHeader(_TR("Flow Effects & 6-DoF Fli
         ImGui::Checkbox(_TR("Auto Trim", "Авто-триммирование"), &aeroFlightAutoTrim);
         ImGui::Text("  Pos: (%.2f, %.2f, %.2f) | Vel: %.2f m/s", aeroFlightPos.x, aeroFlightPos.y, aeroFlightPos.z, aeroFlightVelocity);
         ImGui::Text("  Angles: pitch %.1f° yaw %.1f° roll %.1f°", aeroFlightAngles.x*57.29578f, aeroFlightAngles.y*57.29578f, aeroFlightAngles.z*57.29578f);
-        ImGui::Text("  Alt: %.2f m | %s", aeroFlightAltitude, isFlightFlying() ? "FLYING" : g_flightState.onGround ? "ON GROUND" : "DESCENDING");
+        ImGui::Text("  Alt: %.2f m | %s", aeroFlightAltitude, isFlightFlying() ? "Flying" : g_flightState.onGround ? "On ground" : "Descending");
         if (ImGui::Button(_TR("Reset Flight", "Сброс полета"))) resetFlightDynamics();
         ImGui::SameLine();
         if (ImGui::Button(_TR("Launch", "Старт"))) { aeroFlightThrust = 10.0f; g_flightState.velocity.y = 2.0f; }
@@ -878,7 +878,7 @@ if (uiSelectedLeaf == 10 && ImGui::CollapsingHeader(_TR("Atmosphere (ISA)", "А�
     ImGui::Text("%s: %.1f K (%.1f C)", _TR("Temperature", "Температура"), airTemperature, airTemperature-273.15f);
     ImGui::Text("%s: %.1f m/s", _TR("Speed of Sound", "Скорость звука"), speedOfSound);
     float mach = (speedOfSound > 1e-3f) ? flowSpeed / speedOfSound : 0.0f;
-    ImGui::Text("Mach: %.3f %s", mach, mach>0.8f?_TR("(compressible!)","(сжимаемый!)"):mach>0.3f?_TR("(subsonic)","(дозвуковой)"):_TR("(incompressible)","(несжимаемый)"));
+    ImGui::Text("Mach: %.3f %s", mach, mach>0.8f?_TR("(compressible)","(сжимаемый)"):mach>0.3f?_TR("(subsonic)","(дозвуковой)"):_TR("(incompressible)","(несжимаемый)"));
     if (ImGui::TreeNode(_TR("Density Table", "Таблица плотности"))) {
         if (ImGui::BeginTable("##isaTable", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
             ImGui::TableSetupColumn("Alt (m)");
@@ -1001,7 +1001,7 @@ if (uiSelectedLeaf == 26 && ImGui::CollapsingHeader(_TR("User Menu & Presets (Lu
     }
     ImGui::Separator();
     if (eng.hasError()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "%s: %s",
+        ImGui::TextColored(pal.errCol, "%s: %s",
                            _TR("Lua error (physics unaffected)", "Ошибка Lua (физика не затронута)"),
                            eng.lastError().c_str());
     } else {

@@ -244,13 +244,13 @@ inline void draw(UiLayoutState& st) {
         ImGui::SetWindowFontScale(scale);
 
         const float padOuter = 16.0f * scale;
-        const float cardW = std::min(W - padOuter * 2.0f, 840.0f * scale);
-        const float cardH = std::min(H - padOuter * 2.0f, 430.0f * scale);
+        const float cardW = std::min(W - padOuter * 2.0f, 864.0f * scale);
+        const float cardH = std::min(H - padOuter * 2.0f, 448.0f * scale);
         const float startX = std::max(padOuter, (W - cardW) * 0.5f);
         const float startY = std::max(padOuter, (H - cardH) * 0.5f);
 
         ImGui::SetCursorPos(ImVec2(startX, startY));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 16.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * scale, 16.0f * scale));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bgPanel);
         if (ImGui::BeginChild("##startCard", ImVec2(cardW, cardH), true)) {
@@ -260,34 +260,34 @@ inline void draw(UiLayoutState& st) {
             {
                 const ImVec2 hdrStart = ImGui::GetCursorPos();
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.textPrimary);
-                ImGui::SetWindowFontScale(scale * 1.45f);
+                ImGui::SetWindowFontScale(scale * 1.40f);
                 ImGui::TextUnformatted("Aeros Engine");
                 ImGui::SetWindowFontScale(scale);
                 ImGui::PopStyleColor();
-                ImGui::SameLine(0.0f, 10.0f * scale);
-                ImGui::SetCursorPosY(hdrStart.y + 5.0f * scale);
-                ImGui::TextColored(pal.textMuted, "v%s  ·  CAD / CFD (LBM) / FEM", AEROS_VERSION_STRING);
+                ImGui::SameLine(0.0f, 12.0f * scale);
+                ImGui::SetCursorPosY(hdrStart.y + 4.0f * scale);
+                ImGui::TextColored(pal.textMuted, "v%s — CAD / CFD / FEM", AEROS_VERSION_STRING);
 
                 // Right-aligned compact Theme & Language switchers
-                const char* themeLbl = (st.theme == aeroui::ThemeParaViewLight)
-                                           ? _TR("Light", "Светл.")
-                                           : _TR("Dark", "Тёмн.");
+                const char* themeLbl = (st.theme == aeroui::ThemeSolidWorksLight)
+                                           ? _TR("Light", "Светлая")
+                                           : _TR("Dark", "Тёмная");
                 const char* langLbl = (currentLanguage == Language::Russian) ? "RU" : "EN";
                 const float fpadX = ImGui::GetStyle().FramePadding.x;
                 const float btnW = ImGui::CalcTextSize(themeLbl).x + fpadX * 2.0f;
                 const float langW = ImGui::CalcTextSize(langLbl).x + fpadX * 2.0f;
-                ImGui::SameLine(hdrStart.x + innerW - btnW - langW - 6.0f * scale);
+                ImGui::SameLine(hdrStart.x + innerW - btnW - langW - 8.0f * scale);
                 ImGui::SetCursorPosY(hdrStart.y + 2.0f * scale);
                 if (ImGui::SmallButton(themeLbl)) {
                     const int nt = (st.theme == aeroui::ThemeGraphiteDark)
-                                       ? aeroui::ThemeParaViewLight
+                                       ? aeroui::ThemeSolidWorksLight
                                        : aeroui::ThemeGraphiteDark;
                     st.theme = nt;
                     uiTheme = nt;
                     aeroui::applyTheme(nt);
                     bgColor = aeroui::themePalette(nt).suggestedViewportBg;
                 }
-                ImGui::SameLine(0.0f, 6.0f * scale);
+                ImGui::SameLine(0.0f, 4.0f * scale);
                 if (ImGui::SmallButton(langLbl)) {
                     currentLanguage = (currentLanguage == Language::Russian)
                                           ? Language::English
@@ -299,19 +299,19 @@ inline void draw(UiLayoutState& st) {
             ImGui::Separator();
             ImGui::Spacing();
 
-            const float footerH = ImGui::GetFrameHeightWithSpacing() * 2.1f + 10.0f * scale;
+            const float footerH = ImGui::GetFrameHeightWithSpacing() * 2.0f + 12.0f * scale;
             const float bodyH = std::max(100.0f * scale, ImGui::GetContentRegionAvail().y - footerH);
             const bool twoCols = (innerW > 560.0f * scale);
-            const float gap = 12.0f * scale;
+            const float gap = 16.0f * scale;
             const float leftW = twoCols ? (innerW - gap) * 0.48f : innerW;
             const float rightW = twoCols ? (innerW - gap - leftW) : innerW;
-            const float rowH = 30.0f * scale;
+            const float rowH = 32.0f * scale;
 
             // ----- Left panel: Actions -----
             ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.bgCanvas);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 12.0f * scale));
             if (ImGui::BeginChild("##startActions", ImVec2(leftW, twoCols ? bodyH : bodyH * 0.52f), true)) {
-                ImGui::TextColored(pal.textMuted, "%s", _TR("OPEN OR CREATE", "ОТКРЫТЬ ИЛИ НАЧАТЬ"));
+                ImGui::TextColored(pal.textMuted, "%s", _TR("Open or create", "Открыть или создать"));
                 ImGui::Spacing();
 
                 // Primary action (accent)
@@ -320,7 +320,7 @@ inline void draw(UiLayoutState& st) {
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, pal.accentActive);
                 ImGui::PushStyleColor(ImGuiCol_Text, pal.textOnAccent);
                 const bool openPressed = ImGui::Button(_TR("Open STL Model…", "Открыть модель STL…"),
-                                                       ImVec2(-1.0f, rowH + 2.0f * scale));
+                                                       ImVec2(-1.0f, rowH));
                 ImGui::PopStyleColor(4);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", _TR("Load an STL mesh and build the simulation grid (Ctrl+O)",
@@ -354,11 +354,11 @@ inline void draw(UiLayoutState& st) {
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
-                ImGui::TextColored(pal.textMuted, "%s", _TR("SAMPLE GEOMETRIES", "ПРИМЕРЫ ГЕОМЕТРИИ"));
+                ImGui::TextColored(pal.textMuted, "%s", _TR("Sample geometries", "Примеры геометрии"));
                 ImGui::Spacing();
 
                 const float availBtnW = ImGui::GetContentRegionAvail().x;
-                const float demoGap = 6.0f * scale;
+                const float demoGap = 8.0f * scale;
                 const float demoW = (availBtnW - demoGap * 2.0f) / 3.0f;
                 if (ImGui::Button(_TR("Sphere", "Сфера"), ImVec2(demoW, rowH))) {
                     if (perform(Action::DemoSphere, st)) aeroStartScreen = false;
@@ -382,7 +382,7 @@ inline void draw(UiLayoutState& st) {
                                                 "Обтекаемый корпус 8.0 × 1.4 × 1.4 м"));
 
                 ImGui::Spacing();
-                if (ImGui::Button(_TR("Settings", "Настройки"), ImVec2(-1.0f, rowH * 0.9f))) {
+                if (ImGui::Button(_TR("Settings", "Настройки"), ImVec2(-1.0f, rowH))) {
                     if (perform(Action::Settings, st)) aeroStartScreen = false;
                 }
 
@@ -407,7 +407,7 @@ inline void draw(UiLayoutState& st) {
                 const float rightTextRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 4.0f;
                 const std::vector<std::string> recent = recentfiles::load(recentfiles::defaultPath(), 6);
 
-                ImGui::TextColored(pal.textMuted, "%s", _TR("RECENT MODELS", "НЕДАВНИЕ МОДЕЛИ"));
+                ImGui::TextColored(pal.textMuted, "%s", _TR("Recent models", "Недавние модели"));
                 if (!recent.empty()) {
                     const char* clrLbl = _TR("Clear", "Очистить");
                     const float clrW = ImGui::CalcTextSize(clrLbl).x + ImGui::GetStyle().FramePadding.x * 2.0f;
@@ -420,12 +420,12 @@ inline void draw(UiLayoutState& st) {
                 ImGui::Spacing();
 
                 if (recent.empty()) {
-                    ImGui::TextDisabled("%s", _TR("No recent models yet.", "Список недавних моделей пуст."));
+                    ImGui::TextDisabled("%s", _TR("No recent models", "Список недавних моделей пуст"));
                 } else {
                     for (size_t i = 0; i < recent.size(); ++i) {
                         const std::string label = recentfiles::shortName(recent[i]);
                         ImGui::PushID((int)i);
-                        if (ImGui::Selectable(label.c_str(), false, 0, ImVec2(0.0f, 22.0f * scale))) {
+                        if (ImGui::Selectable(label.c_str(), false, 0, ImVec2(0.0f, 24.0f * scale))) {
                             if (openRecent(recent[i], st)) aeroStartScreen = false;
                         }
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", recent[i].c_str());
@@ -438,12 +438,12 @@ inline void draw(UiLayoutState& st) {
                     ImGui::Spacing();
                     ImGui::Separator();
                     ImGui::Spacing();
-                    ImGui::TextColored(pal.textMuted, "%s", _TR("RECENT STUDIES", "НЕДАВНИЕ ИССЛЕДОВАНИЯ"));
+                    ImGui::TextColored(pal.textMuted, "%s", _TR("Recent studies", "Недавние исследования"));
                     ImGui::Spacing();
                     for (size_t i = 0; i < recentStudies.size(); ++i) {
                         const std::string label = recentfiles::shortName(recentStudies[i]);
                         ImGui::PushID((int)(100 + i));
-                        if (ImGui::Selectable(label.c_str(), false, 0, ImVec2(0.0f, 22.0f * scale))) {
+                        if (ImGui::Selectable(label.c_str(), false, 0, ImVec2(0.0f, 24.0f * scale))) {
                             if (caeLoadStudyPath(recentStudies[i])) {
                                 st.workspace = 1;
                                 aeroStartScreen = false;
@@ -460,7 +460,7 @@ inline void draw(UiLayoutState& st) {
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
-                ImGui::TextColored(pal.textMuted, "%s", _TR("SHORTCUTS", "ГОРЯЧИЕ КЛАВИШИ"));
+                ImGui::TextColored(pal.textMuted, "%s", _TR("Shortcuts", "Горячие клавиши"));
                 ImGui::Spacing();
                 ImGui::PushTextWrapPos(rightTextRight);
                 ImGui::TextWrapped("%s", _TR(hotkeys::summaryEn(), hotkeys::summaryRu()));

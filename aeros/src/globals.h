@@ -495,9 +495,9 @@ extern int  uiSelectedLeaf;  // выбранный узел дерева (пан
 extern int  uiTreeW;         // ширина дерева, px
 extern int  uiPropsW;        // ширина панели свойств, px
 extern int  uiBottomH;       // высота нижней полосы, px
-extern int  uiTheme;         // 0 = Engineering Graphite (Dark), 1 = ParaView Classic (Light)
-extern int  uiLayoutPreset;  // 0 = ParaView Stacked (слева Pipeline+Properties), 1 = 3-Column CAE
-extern bool uiShowToolbar;   // главная панель инструментов (ParaView toolbar)
+extern int  uiTheme;         // 0 = Graphite Dark, 1 = SolidWorks Light
+extern int  uiLayoutPreset;  // 0 = SolidWorks Manager (слева Feature+Property), 1 = 3-Column CAE
+extern bool uiShowToolbar;   // панель CommandManager
 extern int  uiCenterSplit;   // 0 = 3D-вид, 1 = 3D | Сходимость, 2 = 3D | SpreadSheet
 extern float uiPipelineFrac; // доля высоты Pipeline Browser в левой колонке (ParaView preset)
 extern float uiCenterSplitFrac; // доля ширины 3D-вида при Split View

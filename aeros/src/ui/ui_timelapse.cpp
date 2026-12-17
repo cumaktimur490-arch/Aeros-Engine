@@ -28,6 +28,7 @@
 #include "lbm.h"
 #include "phys_sim.h"
 #include "forces.h"
+#include "aero_ui_theme.h"
 #include "flow_field.h"
 #include "ui.h"
 #include "lang.h"
@@ -94,17 +95,18 @@ void drawTLChart(const char* label, float (*get)(const TLFrame&), ImU32 color, f
     if (lo > hi) { lo = 0.0f; hi = 1.0f; }
     if (hi - lo < 1e-9f) { lo -= 0.5f; hi += 0.5f; }
 
+    const aeroui::ThemePalette& pal = aeroui::themePalette(uiTheme);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
     if (w < 60.0f) w = 240.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + height), IM_COL32(16, 18, 24, 255));
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + height), ImGui::GetColorU32(pal.bgInput), 2.0f);
     // нулевой уровень, если он попадает в диапазон
     if (lo < 0.0f && hi > 0.0f) {
         float zy = p.y + height - height * (0.0f - lo) / (hi - lo);
-        dl->AddLine(ImVec2(p.x, zy), ImVec2(p.x + w, zy), IM_COL32(90, 96, 112, 180), 1.0f);
+        dl->AddLine(ImVec2(p.x, zy), ImVec2(p.x + w, zy), ImGui::GetColorU32(pal.borderStrong), 1.0f);
     }
-    dl->AddRect(p, ImVec2(p.x + w, p.y + height), IM_COL32(70, 76, 92, 255));
+    dl->AddRect(p, ImVec2(p.x + w, p.y + height), ImGui::GetColorU32(pal.border), 2.0f);
 
     ImVec2 prev(0.0f, 0.0f);
     bool hasPrev = false;
@@ -122,7 +124,7 @@ void drawTLChart(const char* label, float (*get)(const TLFrame&), ImU32 color, f
     // курсор воспроизведения — правый край показанного окна
     if (n > 0) {
         float x = p.x + w - 1.0f;
-        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p.y + height), IM_COL32(255, 214, 96, 220), 1.6f);
+        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p.y + height), ImGui::GetColorU32(pal.accent), 1.6f);
     }
     ImGui::Dummy(ImVec2(w, height));
     ImGui::Text("%s: %.4g … %.4g  (%s %.4g)", label, lo, hi, _TR("now", "сейчас"),
@@ -146,7 +148,7 @@ void drawTLFieldSlice(const std::vector<unsigned char>& field, float lo, float h
             unsigned char v = timelapseFieldAt(field, ix, iy, iz);
             ImU32 col;
             if (v == TL_FIELD_NODATA) {
-                col = IM_COL32(38, 40, 46, 255);        // нет данных: твёрдое тело / вне области
+                col = ImGui::GetColorU32(aeroui::themePalette(uiTheme).bgCanvas);        // нет данных: твёрдое тело / вне области
             } else {
                 float t = (float)v / 250.0f;
                 float cp = lo + (hi - lo) * t;
@@ -382,21 +384,27 @@ void drawTimelapseWindow() {
 
     // Прокрутку оставляем: если окно всё же ниже суммы графиков, пользователь
     // сможет долистать, а не увидит обрезанный низ.
+    const aeroui::ThemePalette& palTL = aeroui::themePalette(uiTheme);
+    const ImU32 cAccent = ImGui::GetColorU32(palTL.accent);
+    const ImU32 cMuted  = ImGui::GetColorU32(palTL.textMuted);
+    const ImU32 cOk     = ImGui::GetColorU32(palTL.okCol);
+    const ImU32 cWarn   = ImGui::GetColorU32(palTL.warnCol);
+    const ImU32 cErr    = ImGui::GetColorU32(palTL.errCol);
     ImGui::BeginChild("##tlCharts", ImVec2(chartsW, body));
-    drawTLChart(_TR("FPS", "FPS"), tlValFps, IM_COL32(120, 220, 140, 255), chartH);
-    drawTLChart(_TR("frame time, ms", "время кадра, мс"), tlValFrameMs, IM_COL32(120, 190, 255, 255), chartH);
-    drawTLChart(_TR("LBM time, ms", "время LBM, мс"), tlValLbmMs, IM_COL32(190, 160, 255, 255), chartH);
-    drawTLChart(_TR("lift Y, N", "подъёмная Y, Н"), tlValLiftY, IM_COL32(255, 200, 110, 255), chartH);
-    drawTLChart(_TR("|drag|, N", "|сопротивление|, Н"), tlValDragLen, IM_COL32(255, 130, 110, 255), chartH);
-    drawTLChart(_TR("TKE, m2/s2", "TKE, м2/с2"), tlValTke, IM_COL32(160, 230, 220, 255), chartH);
-    drawTLChart(_TR("LBM residual (RMS drho)", "остаток LBM (RMS drho)"), tlValResidual, IM_COL32(230, 170, 220, 255), chartH);
-    drawTLChart(_TR("max velocity, m/s", "макс. скорость, м/с"), tlValVmax, IM_COL32(200, 220, 130, 255), chartH);
-    drawTLChart(_TR("particles drawn", "частиц рисуется"), tlValDrawn, IM_COL32(150, 180, 200, 255), chartH);
-    drawTLChart(_TR("NaN/Inf count", "счётчик NaN/Inf"), tlValNonFinite, IM_COL32(255, 90, 90, 255), chartH);
+    drawTLChart(_TR("FPS", "FPS"), tlValFps, cMuted, chartH);
+    drawTLChart(_TR("frame time, ms", "время кадра, мс"), tlValFrameMs, cMuted, chartH);
+    drawTLChart(_TR("LBM time, ms", "время LBM, мс"), tlValLbmMs, cAccent, chartH);
+    drawTLChart(_TR("lift Y, N", "подъёмная Y, Н"), tlValLiftY, cOk, chartH);
+    drawTLChart(_TR("|drag|, N", "|сопротивление|, Н"), tlValDragLen, cErr, chartH);
+    drawTLChart(_TR("TKE, m2/s2", "TKE, м2/с2"), tlValTke, cAccent, chartH);
+    drawTLChart(_TR("LBM residual (RMS drho)", "остаток LBM (RMS drho)"), tlValResidual, cAccent, chartH);
+    drawTLChart(_TR("max velocity, m/s", "макс. скорость, м/с"), tlValVmax, cMuted, chartH);
+    drawTLChart(_TR("particles drawn", "частиц рисуется"), tlValDrawn, cMuted, chartH);
+    drawTLChart(_TR("NaN/Inf count", "счётчик NaN/Inf"), tlValNonFinite, cErr, chartH);
     drawTLChart(_TR("LBM anomalies (neg/replaced populations)", "аномалии LBM (минус/замены популяций)"),
-                tlValLbmAnomaly, IM_COL32(255, 160, 60, 255), chartH);
+                tlValLbmAnomaly, cWarn, chartH);
     drawTLChart(_TR("physics tick rate, Hz", "частота тактов физики, Гц"),
-                tlValPhysHz, IM_COL32(130, 200, 255, 255), chartH);
+                tlValPhysHz, cAccent, chartH);
     ImGui::EndChild();
 
     if (tlShowField && chartsW < totalW) {
@@ -457,14 +465,14 @@ void drawTimelapseWindow() {
                 ImGui::TextDisabled("%s", c.name);
                 ImGui::SameLine(0.0f, 4.0f);
                 bool bad = (k == 5 && row == 1) && f.nonfinite > 0;
-                if (bad) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "%s", c.val);
+                if (bad) ImGui::TextColored(palTL.errCol, "%s", c.val);
                 else     ImGui::TextUnformatted(c.val);
             }
         }
         ImGui::EndTable();
     }
     if (f.nonfinite > 0)
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "%s",
+        ImGui::TextColored(palTL.errCol, "%s",
                            _TR("This frame had non-finite values: the physics was unstable here.",
                                "В этом кадре были неконечные значения: физика здесь теряла устойчивость."));
     if (!g_lastTimelapsePath.empty())

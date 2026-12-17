@@ -308,7 +308,7 @@ void ensureLuaUiInitialized() {
     caeLuaMenuHook() = []() {
         aerosui::LuaUIEngine& e = luaUiEngine();
         if (e.hasError()) {
-            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "Lua error: %s", e.lastError().c_str());
+            ImGui::TextColored(aeroui::themePalette(uiTheme).errCol, "Lua error: %s", e.lastError().c_str());
             if (ImGui::MenuItem("Reload Lua UI", "Ctrl+F9")) reloadLuaUiScript();
             return;
         }

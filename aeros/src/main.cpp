@@ -781,7 +781,8 @@ int main(int argc, char** argv) {
     // и диалог без владельца остаётся за окном установки. Пользователь видит
     // «программа не запускается», хотя она ждёт выбора STL-модели.
     if (!vulkanMode) {
-        glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
+        const ImVec4 cc = aeroui::themePalette(uiTheme).bgCanvas;
+        glClearColor(cc.x, cc.y, cc.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glfwSwapBuffers(window);
     }
@@ -1463,6 +1464,7 @@ int main(int argc, char** argv) {
 
             glClearColor(bgColor.x, bgColor.y, bgColor.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            renderViewportGradientGL(bgColor, aeroui::themePalette(uiTheme).isLight);
 
             glm::vec3 lightPos = center + glm::vec3(maxDim*2.0f, maxDim*2.5f, maxDim*2.0f);
             glm::vec3 lightColor(1.0f);

@@ -1174,6 +1174,59 @@ void renderCleanupBackendResources() {
     }
 }
 
+void renderViewportGradientGL(const glm::vec3& bgCol, bool isLight) {
+    static unsigned int s_prog = 0;
+    static unsigned int s_vao = 0;
+    static int s_uTop = -1;
+    static int s_uBot = -1;
+    if (s_prog == 0) {
+        static const char* kVs =
+            "#version 330 core\n"
+            "const vec2 p[3] = vec2[3](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));\n"
+            "out float vT;\n"
+            "void main(){\n"
+            "  vec2 pos = p[gl_VertexID];\n"
+            "  vT = clamp(pos.y * 0.5 + 0.5, 0.0, 1.0);\n"
+            "  gl_Position = vec4(pos, 0.9999, 1.0);\n"
+            "}\n";
+        static const char* kFs =
+            "#version 330 core\n"
+            "in float vT;\n"
+            "uniform vec3 uTop;\n"
+            "uniform vec3 uBot;\n"
+            "out vec4 FragColor;\n"
+            "void main(){ FragColor = vec4(mix(uBot, uTop, smoothstep(0.0, 1.0, vT)), 1.0); }\n";
+        s_prog = compileProgram(kVs, kFs);
+        s_uTop = glGetUniformLocation(s_prog, "uTop");
+        s_uBot = glGetUniformLocation(s_prog, "uBot");
+        glGenVertexArrays(1, &s_vao);
+    }
+    if (s_prog == 0 || s_vao == 0) return;
+
+    // SolidWorks "3 Point Faded": сверху спокойный прохладный верх, снизу светлее
+    const glm::vec3 topCol = isLight
+        ? glm::clamp(glm::vec3(bgCol.x * 0.88f, bgCol.y * 0.91f, bgCol.z * 0.96f), 0.0f, 1.0f)
+        : glm::clamp(bgCol * 0.78f, 0.0f, 1.0f);
+    const glm::vec3 botCol = isLight
+        ? glm::clamp(bgCol + glm::vec3(0.11f, 0.09f, 0.05f), 0.0f, 1.0f)
+        : glm::clamp(bgCol * 1.24f, 0.0f, 1.0f);
+
+    const GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean blendWas = glIsEnabled(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_FALSE);
+    glUseProgram(s_prog);
+    glUniform3fv(s_uTop, 1, &topCol[0]);
+    glUniform3fv(s_uBot, 1, &botCol[0]);
+    glBindVertexArray(s_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    if (depthWas) glEnable(GL_DEPTH_TEST);
+    if (blendWas) glEnable(GL_BLEND);
+}
+
 void renderMainSceneGL(unsigned int groundShaderProgram,
                        unsigned int modelShaderProgram,
                        unsigned int lineShaderProgram,

@@ -238,17 +238,17 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM Solver (D3Q19)", "�
     ImGui::Separator();
     ImGui::Text("LBM Grid: %dx%dx%d = %d %s", lbmNx, lbmNy, lbmNz, lbmNx*lbmNy*lbmNz, _TR("cells", "ячеек"));
     if (lbmNx*lbmNy*lbmNz > 2000000)
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s",
+        ImGui::TextColored(pal.warnCol, "%s",
                            _TR("Large domain: cost grows with cells; lower Domain size for interactive rate",
                                "Большой домен: время шага растёт с числом ячеек; уменьшите размер домена для интерактивности"));
     if (lbmBlockageRatio > 0.0f) {
         if (lbmBlockageRatio > 0.05f)
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s: %.1f%% (>5%%)",
+            ImGui::TextColored(pal.warnCol, "%s: %.1f%% (>5%%)",
                                _TR("Domain blockage", "Перекрытие домена"), lbmBlockageRatio * 100.0f);
         else
             ImGui::Text("%s: %.1f%%", _TR("Domain blockage", "Перекрытие домена"), lbmBlockageRatio * 100.0f);
     }
-    ImGui::Text("%s: %d | %s: %s | TKE: %.4f", _TR("Steps", "Шагов"), lbmCurrentStep, _TR("Converged", "Сходимость"), lbmConverged ? _TR("YES","ДА") : _TR("NO","НЕТ"), lbmTKE);
+    ImGui::Text("%s: %d | %s: %s | TKE: %.4f", _TR("Steps", "Шагов"), lbmCurrentStep, _TR("Converged", "Сходимость"), lbmConverged ? _TR("Yes","Да") : _TR("No","Нет"), lbmTKE);
     ImGui::Text("Avg Rho: %.4f | Kinetic: %.6f | MaxVel LB %.3f", lbmAvgRho, lbmAvgKineticEnergy, lbmMaxVelocityLB);
     ImGui::Text("Max Vel World: %.2f m/s | Re_phys: %.1f | Re_LB: %.1f | Conv: %.2e",
                 lbmMaxVelocityWorld, lbmReynolds, lbmReynoldsLB, lbmConvergence);
@@ -258,7 +258,7 @@ if (uiSelectedLeaf == 16 && ImGui::CollapsingHeader(_TR("LBM Solver (D3Q19)", "�
                 lbmEnstrophy(), lbmMaxNuTRatio());
     if (lbmReynoldsLB > 0.0f && lbmReynolds > 0.0f &&
         (lbmReynolds / lbmReynoldsLB > 10.0f || lbmReynoldsLB / lbmReynolds > 10.0f)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s",
+        ImGui::TextColored(pal.warnCol, "%s",
                            _TR("Physical Re is not resolved by this grid: the solver runs at Re_LB",
                                "Физический Re не разрешается этой сеткой: решатель считает при Re_LB"));
     }
@@ -478,7 +478,7 @@ if (uiSelectedLeaf == 21 && ImGui::CollapsingHeader(_TR("Physics rate & fixed ti
         std::snprintf(rows[9].val,  sizeof(rows[9].val),  "%.3f s", physClock.simTime);
         std::snprintf(rows[10].val, sizeof(rows[10].val), "%.4fx", physClock.timeScale);
         std::snprintf(rows[11].val, sizeof(rows[11].val), "%.4fx%s", physClock.wallScale,
-                      physClock.saturated ? " (!)" : "");
+                      physClock.saturated ? " (lag)" : "");
         std::snprintf(rows[12].val, sizeof(rows[12].val), "%.3f s", physClock.droppedTime);
         const int nRows = (int)(sizeof(rows)/sizeof(rows[0]));
         for (int i = 0; i < nRows; ++i) {
@@ -486,26 +486,26 @@ if (uiSelectedLeaf == 21 && ImGui::CollapsingHeader(_TR("Physics rate & fixed ti
             ImGui::TableSetColumnIndex(0);
             ImGui::Text("%s", (currentLanguage == Language::Russian) ? rows[i].ru : rows[i].en);
             ImGui::TableSetColumnIndex(1);
-            if (i == 11 && physClock.saturated) ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%s", rows[i].val);
+            if (i == 11 && physClock.saturated) ImGui::TextColored(pal.warnCol, "%s", rows[i].val);
             else                                ImGui::Text("%s", rows[i].val);
         }
         ImGui::EndTable();
     }
 
     if (!physClock.fixed) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", _TR(
+        ImGui::TextColored(pal.warnCol, "%s", _TR(
             "Per-frame mode: the physics rate equals the frame rate, and the solver does stepsPerFrame "
             "lattice steps per frame — the flow develops at different speeds on different machines.",
             "Покадровый режим: частота физики равна частоте кадров, а решатель делает stepsPerFrame шагов "
             "решётки за кадр — на разных машинах обтекание развивается с разной скоростью."));
     } else if (physClock.saturated) {
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "%s", _TR(
+        ImGui::TextColored(pal.warnCol, "%s", _TR(
             "Not keeping up: simulated time lags behind real time. Lower the rate, the grid size or the "
             "particle count — the step itself stays fixed, so the solution does not break.",
             "Не успеваем: модельное время отстаёт от реального. Уменьшите частоту, размер сетки или число "
             "частиц — сам шаг остаётся фиксированным, поэтому решение не «рвётся»."));
     } else {
-        ImGui::TextColored(ImVec4(0.6f, 0.9f, 0.6f, 1.0f), "%s", _TR(
+        ImGui::TextColored(pal.okCol, "%s", _TR(
             "Keeping up: simulated time matches real time, the step is constant.",
             "Успеваем: модельное время совпадает с реальным, шаг постоянный."));
     }
@@ -630,7 +630,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
     ImGui::Text("%s: %.1f ms", _TR("Last run", "Последний запуск"), lastTestTimeMs);
     if (lastGLError != 0) ImGui::TextColored(pal.errCol, "GL Error: %s", lastGLErrorStr.c_str());
     if (testsFailed > 0) ImGui::TextColored(pal.errCol, "%s: Phys=%d Code=%d LBM=%d Vis=%d",
-        _TR("FAILED", "ОШИБКИ"), testsFailed - codeTestsFailed - lbmTestsFailed - realisticFailed - optFailed, codeTestsFailed, lbmTestsFailed, realisticFailed);
+        _TR("Failed", "Ошибки"), testsFailed - codeTestsFailed - lbmTestsFailed - realisticFailed - optFailed, codeTestsFailed, lbmTestsFailed, realisticFailed);
     else if (testsPassed > 0) ImGui::TextColored(pal.okCol, "%s", _TR("All checks passed", "Все проверки пройдены"));
 
     if (ImGui::Button(_TR("Run All Tests", "Запустить все тесты"))) {
@@ -657,7 +657,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
                 if (ImGui::TreeNode(title.c_str())) {
                     for (auto& r : lastTestResults) if (r.category==catName) {
                         ImVec4 col = r.passed ? pal.okCol : pal.errCol;
-                        ImGui::TextColored(col, "%s: %s", r.name.c_str(), r.passed ? _TR("PASS","ПРОЙДЕН") : _TR("FAIL","ПРОВАЛ"));
+                        ImGui::TextColored(col, "%s: %s", r.name.c_str(), r.passed ? _TR("Pass","Пройден") : _TR("Fail","Провал"));
                         if (!r.message.empty() && r.message != "OK" && r.message != "FAILED") {
                             ImGui::SameLine(); ImGui::Text(" - %s", r.message.c_str());
                         }
@@ -688,13 +688,13 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
     if (!std::isfinite(liftMagnitude) || !std::isfinite(dragMagnitude)) hasNaN = true;
     if (!std::isfinite(deltaTime) || !std::isfinite(maxDim)) hasNaN = true;
     if (!std::isfinite(aeroRefArea)) hasNaN = true;
-    if (hasNaN) ImGui::TextColored(pal.errCol, "%s", _TR("NaN/Inf detected in globals!", "Обнаружен NaN/Inf в глобальных!"));
+    if (hasNaN) ImGui::TextColored(pal.errCol, "%s", _TR("NaN/Inf detected in globals", "Обнаружен NaN/Inf в глобальных"));
     else ImGui::TextColored(pal.okCol, "%s", _TR("No NaN in globals", "Нет NaN в глобальных"));
 
     bool bufOk = true;
     if (!g_distanceField.empty() && (int)g_distanceField.size() != g_voxNx*g_voxNy*g_voxNz) bufOk = false;
     if (g_vertices.size() != g_normals.size()) bufOk = false;
-    if (!bufOk) ImGui::TextColored(pal.errCol, "%s", _TR("Buffer integrity issue!", "Проблема с буферами!"));
+    if (!bufOk) ImGui::TextColored(pal.errCol, "%s", _TR("Buffer integrity issue", "Проблема с буферами"));
     else ImGui::TextColored(pal.okCol, "%s", _TR("Buffers OK", "Буферы ОК"));
 
     float vinf = sqrtf(flowParams.vx*flowParams.vx + flowParams.vy*flowParams.vy + flowParams.vz*flowParams.vz);
@@ -774,7 +774,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
         const int snapN = physSimSnapshotCount();
         if (st == PhysSimStage::InspectReady || snapN > 0) {
             ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.6f, 1.0f), "%s",
+            ImGui::TextColored(pal.okCol, "%s",
                                _TR("Stage 2: Post-Simulation Inspection & Behavior Account",
                                    "Этап 2: Постинспекция и хроника физического поведения"));
 
@@ -852,11 +852,11 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
             const PhysBehaviorReport& rep = physSimReport();
             if (rep.valid) {
                 ImGui::Separator();
-                ImVec4 regimeCol(0.3f, 0.9f, 1.0f, 1.0f);
-                if (rep.regime == PhysFlowRegime::SteadyLaminar) regimeCol = ImVec4(0.3f, 1.0f, 0.5f, 1.0f);
-                else if (rep.regime == PhysFlowRegime::UnstableDiverged) regimeCol = ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
+                ImVec4 regimeCol = pal.accent;
+                if (rep.regime == PhysFlowRegime::SteadyLaminar) regimeCol = pal.okCol;
+                else if (rep.regime == PhysFlowRegime::UnstableDiverged) regimeCol = pal.errCol;
                 else if (rep.regime == PhysFlowRegime::TransitionalDeveloping ||
-                         rep.regime == PhysFlowRegime::TurbulentUnsteady) regimeCol = ImVec4(1.0f, 0.8f, 0.25f, 1.0f);
+                         rep.regime == PhysFlowRegime::TurbulentUnsteady) regimeCol = pal.warnCol;
 
                 ImGui::TextColored(regimeCol, "%s: %s",
                                    _TR("Behavior Summary — Flow Regime", "Сводка поведения — режим течения"),
@@ -964,7 +964,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
         ImGui::Separator();
         ImGui::Text("%s", _TR("Compute backend (CUDA)", "Бэкенд вычислений (CUDA)"));
         if (g_cudaProbeDone) {
-            ImVec4 col = g_cudaInfo.usable ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.7f, 0.2f, 1.0f);
+            ImVec4 col = g_cudaInfo.usable ? pal.okCol : pal.warnCol;
             ImGui::TextColored(col, "%s", g_cudaStatusText.empty() ? "(нет данных)" : g_cudaStatusText.c_str());
             ImGui::Text("%s: %d | %s: %s | compute %d.%d",
                         _TR("Devices", "Устройств"), g_cudaInfo.deviceCount,
@@ -974,7 +974,7 @@ if (uiSelectedLeaf == 18 && ImGui::CollapsingHeader(_TR("Diagnostics & Self-Test
                         _TR("Build", "Сборка"), g_cudaInfo.compiledWithCuda ? "nvcc (CUDA)" : "CPU_ONLY",
                         _TR("Selected", "Выбран"), useCUDA ? "CUDA" : "CPU");
             if (g_debugCudaFallbacks > 0)
-                ImGui::TextColored(ImVec4(1, 0.4f, 0.2f, 1), "%s: %d",
+                ImGui::TextColored(pal.errCol, "%s: %d",
                                    _TR("GPU->CPU fallbacks", "Откатов GPU на CPU"), g_debugCudaFallbacks);
         } else {
             ImGui::Text("%s", _TR("CUDA not probed yet", "Проба CUDA ещё не выполнялась"));

@@ -262,12 +262,12 @@ inline void drawVectorIcon(ImDrawList* dl, IconKind kind, const ImVec2& center,
     }
 }
 
-// Компактная кнопка тулбара с векторной иконкой и (опционально) подписью.
+// Компактная кнопка тулбара/CommandManager в стиле SolidWorks (шаг 4px).
 inline bool toolbarButton(const char* id, IconKind icon, const char* label,
                           bool active, int themeId, const char* tooltip = nullptr) {
     const ThemePalette& p = themePalette(themeId);
-    const float h = 22.0f;
-    const float iconPad = 18.0f;
+    const float h = 24.0f;
+    const float iconPad = 20.0f;
     float textW = (label && label[0]) ? ImGui::CalcTextSize(label).x + 8.0f : 0.0f;
     const float w = iconPad + textW + 4.0f;
 
@@ -278,43 +278,41 @@ inline bool toolbarButton(const char* id, IconKind icon, const char* label,
     const bool held    = ImGui::IsItemActive();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec4 bg = active ? ImVec4(p.accent.x, p.accent.y, p.accent.z, p.isLight ? 0.20f : 0.34f)
+    ImVec4 bg = active ? ImVec4(p.accent.x, p.accent.y, p.accent.z, p.isLight ? 0.14f : 0.26f)
                        : (held ? p.bgHeaderActive : (hovered ? p.bgHeaderHover : ImVec4(0, 0, 0, 0)));
     if (bg.w > 0.01f) {
-        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), toU32(bg), 2.0f);
+        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), toU32(bg), 4.0f);
     }
     if (active || hovered) {
         dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h),
-                    toU32(active ? p.accent : p.borderStrong), 2.0f);
+                    toU32(active ? p.accent : p.borderStrong), 4.0f);
     }
     const ImU32 icCol = toU32(active ? p.accent : p.textPrimary);
-    drawVectorIcon(dl, icon, ImVec2(pos.x + 11.0f, pos.y + h * 0.5f), 6.2f, icCol, true);
+    drawVectorIcon(dl, icon, ImVec2(pos.x + 12.0f, pos.y + h * 0.5f), 6.0f, icCol, true);
     if (label && label[0]) {
         const float ty = pos.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
-        dl->AddText(ImVec2(pos.x + 21.0f, ty), toU32(p.textPrimary), label);
+        dl->AddText(ImVec2(pos.x + 22.0f, ty), toU32(p.textPrimary), label);
     }
     if (hovered && tooltip && tooltip[0]) ImGui::SetTooltip("%s", tooltip);
     ImGui::PopID();
     return clicked;
 }
 
-// Строка Pipeline Browser (как в ParaView): отступ дерева, переключатель-глаз,
-// иконка типа узла, название и цветовой индикатор статуса (опционально).
+// Строка дерева FeatureManager: выравнивание по 4px, иконка-глаз, иконка узла, статус.
 inline bool pipelineRow(const char* id, int depth, IconKind icon, const char* name,
                         bool selected, bool hasEye, bool* eyeValue,
                         int themeId, int statusBadge = 0 /*0=none,1=ok,2=run,3=err*/,
                         const char* badgeText = nullptr) {
     const ThemePalette& p = themePalette(themeId);
-    const float rowH = std::max(21.0f, ImGui::GetTextLineHeight() + 5.0f);
+    const float rowH = std::max(24.0f, ImGui::GetTextLineHeight() + 6.0f);
     const float availW = std::max(60.0f, ImGui::GetContentRegionAvail().x);
 
     ImGui::PushID(id);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    // Сначала обрабатываем клик по глазку (если он есть), чтобы строка и глазок не конфликтовали.
     bool eyeClicked = false;
-    const float eyeX = pos.x + 3.0f;
+    const float eyeX = pos.x + 4.0f;
     const float eyeW = 20.0f;
     if (hasEye && eyeValue) {
         ImGui::SetCursorScreenPos(ImVec2(eyeX, pos.y));
@@ -324,43 +322,38 @@ inline bool pipelineRow(const char* id, int depth, IconKind icon, const char* na
         }
     }
 
-    const float bodyX = pos.x + 24.0f + (float)depth * 13.0f;
+    const float bodyX = pos.x + 24.0f + (float)depth * 14.0f;
     const float bodyW = std::max(24.0f, pos.x + availW - bodyX);
     ImGui::SetCursorScreenPos(ImVec2(bodyX, pos.y));
     const bool rowClicked = ImGui::InvisibleButton("##node", ImVec2(bodyW, rowH));
     const bool rowHovered = ImGui::IsItemHovered();
 
-    // Фон выделения/наведения на всю ширину строки
     if (selected || rowHovered) {
         const ImVec4 bg = selected
-            ? ImVec4(p.accent.x, p.accent.y, p.accent.z, p.isLight ? 0.22f : 0.34f)
-            : ImVec4(p.bgHeaderHover.x, p.bgHeaderHover.y, p.bgHeaderHover.z, 0.55f);
+            ? ImVec4(p.accent.x, p.accent.y, p.accent.z, p.isLight ? 0.16f : 0.28f)
+            : ImVec4(p.bgHeaderHover.x, p.bgHeaderHover.y, p.bgHeaderHover.z, 0.50f);
         dl->AddRectFilled(pos, ImVec2(pos.x + availW, pos.y + rowH), toU32(bg), 2.0f);
         if (selected) {
-            dl->AddRectFilled(pos, ImVec2(pos.x + 2.5f, pos.y + rowH), toU32(p.accent));
+            dl->AddRectFilled(pos, ImVec2(pos.x + 3.0f, pos.y + rowH), toU32(p.accent));
         }
     }
 
-    // Вертикальные линии дерева ParaView
     if (depth > 0) {
         const ImU32 lc = toU32(p.border);
-        const float lx = pos.x + 24.0f + (float)(depth - 1) * 13.0f + 5.0f;
-        dl->AddLine(ImVec2(lx, pos.y), ImVec2(lx, pos.y + rowH * 0.55f), lc, 1.0f);
-        dl->AddLine(ImVec2(lx, pos.y + rowH * 0.55f), ImVec2(lx + 7.0f, pos.y + rowH * 0.55f), lc, 1.0f);
+        const float lx = pos.x + 24.0f + (float)(depth - 1) * 14.0f + 6.0f;
+        dl->AddLine(ImVec2(lx, pos.y), ImVec2(lx, pos.y + rowH * 0.5f), lc, 1.0f);
+        dl->AddLine(ImVec2(lx, pos.y + rowH * 0.5f), ImVec2(lx + 7.0f, pos.y + rowH * 0.5f), lc, 1.0f);
     }
 
-    // Иконка «глаз»
     if (hasEye && eyeValue) {
         const ImU32 ec = toU32(*eyeValue ? p.eyeOn : p.eyeOff);
         drawVectorIcon(dl, IconKind::Eye, ImVec2(eyeX + eyeW * 0.5f, pos.y + rowH * 0.5f),
-                       5.8f, ec, *eyeValue);
+                       5.5f, ec, *eyeValue);
     }
 
-    // Иконка типа узла
     const ImU32 nc = toU32(selected ? p.accent : p.textMuted);
     drawVectorIcon(dl, icon, ImVec2(bodyX + 8.0f, pos.y + rowH * 0.5f), 5.5f, nc, true);
 
-    // Подпись узла (с защитным отступом от правого бейджа)
     const float ty = pos.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
     float rightEdge = pos.x + availW - 4.0f;
     if (badgeText && badgeText[0]) {
@@ -373,15 +366,15 @@ inline bool pipelineRow(const char* id, int depth, IconKind icon, const char* na
         dl->AddText(ImVec2(rightEdge + 6.0f, ty), toU32(bc), badgeText);
     } else if (statusBadge != 0) {
         const ImVec4 dotCol = (statusBadge == 1) ? p.okCol : (statusBadge == 2 ? p.accent : p.errCol);
-        dl->AddCircleFilled(ImVec2(rightEdge - 5.0f, pos.y + rowH * 0.5f), 3.5f, toU32(dotCol));
+        dl->AddCircleFilled(ImVec2(rightEdge - 6.0f, pos.y + rowH * 0.5f), 3.0f, toU32(dotCol));
         rightEdge -= 12.0f;
     }
 
-    dl->PushClipRect(ImVec2(bodyX + 17.0f, pos.y), ImVec2(rightEdge, pos.y + rowH), true);
+    dl->PushClipRect(ImVec2(bodyX + 18.0f, pos.y), ImVec2(rightEdge, pos.y + rowH), true);
     dl->AddText(ImVec2(bodyX + 18.0f, ty), toU32(p.textPrimary), name);
     dl->PopClipRect();
 
-    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + rowH + 1.0f));
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + rowH + 2.0f));
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
     ImGui::PopID();
     (void)eyeClicked;

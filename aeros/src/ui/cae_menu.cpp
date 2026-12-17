@@ -145,6 +145,13 @@ void caeDrawMainMenu(UiLayoutState& st) {
             }
             ImGui::Separator();
             if (ImGui::BeginMenu(_TR("Theme", "Тема оформления"))) {
+                if (ImGui::MenuItem(_TR("SolidWorks Classic (Light)", "SolidWorks классическая (светлая)"),
+                                    nullptr, st.theme == aeroui::ThemeSolidWorksLight)) {
+                    st.theme = aeroui::ThemeSolidWorksLight;
+                    uiTheme = st.theme;
+                    aeroui::applyTheme(st.theme);
+                    bgColor = aeroui::themePalette(st.theme).suggestedViewportBg;
+                }
                 if (ImGui::MenuItem(_TR("Engineering Graphite (Dark)", "Инженерный графит (тёмная)"),
                                     nullptr, st.theme == aeroui::ThemeGraphiteDark)) {
                     st.theme = aeroui::ThemeGraphiteDark;
@@ -152,18 +159,11 @@ void caeDrawMainMenu(UiLayoutState& st) {
                     aeroui::applyTheme(st.theme);
                     bgColor = aeroui::themePalette(st.theme).suggestedViewportBg;
                 }
-                if (ImGui::MenuItem(_TR("ParaView Classic (Light)", "ParaView Classic (светлая)"),
-                                    nullptr, st.theme == aeroui::ThemeParaViewLight)) {
-                    st.theme = aeroui::ThemeParaViewLight;
-                    uiTheme = st.theme;
-                    aeroui::applyTheme(st.theme);
-                    bgColor = aeroui::themePalette(st.theme).suggestedViewportBg;
-                }
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu(_TR("Layout preset", "Компоновка панелей"))) {
-                if (ImGui::MenuItem(_TR("ParaView (Pipeline + Properties left)",
-                                        "ParaView (Pipeline + Свойства слева)"),
+                if (ImGui::MenuItem(_TR("SolidWorks (Manager left)",
+                                        "SolidWorks (Менеджер слева)"),
                                     nullptr, st.layoutPreset == 0)) {
                     st.layoutPreset = 0;
                     uiLayoutPreset = 0;
