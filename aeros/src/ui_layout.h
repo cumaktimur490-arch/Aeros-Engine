@@ -234,9 +234,10 @@ inline UiLayoutRects uiLayoutCompute(const UiLayoutState& s, float W, float H) {
     float rightOffset = 0.0f;
 
     if (st.layoutPreset == 0) {
-        // --- Режим ParaView Stacked: слева единая колонка (Pipeline сверху + Properties снизу) ---
+        // --- Режим SolidWorks / Manager слева: единая колонка (Дерево сверху + Свойства снизу) ---
         const bool wantLeft = (st.treePanel || st.propsPanel) && showDocks;
-        float leftW = wantLeft ? std::max(st.treeW, 340.0f) : 0.0f;
+        const float minLeft = (W >= 1200.0f) ? 384.0f : 340.0f;
+        float leftW = wantLeft ? std::max(st.treeW, minLeft) : 0.0f;
         if (leftW > W * 0.45f) leftW = std::max(W * 0.45f, UiLayoutState::minTreeW());
         const float vpMin = std::min(140.0f, W * 0.25f);
         if (leftW > 0.0f && leftW + vpMin > W) {

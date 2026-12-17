@@ -461,15 +461,15 @@ caeAutosaveTick(aeroAutosaveStudies);
 // главном меню выбрана модель, демо-тело или исследование (либо нажато
 // «Продолжить без модели»). Состояние оболочки при этом не теряется: компоновка
 // и рабочее пространство живут в uiLayoutState() и рисуются со следующего кадра.
-if (aeroStartScreen) {
-    startscreen::draw(uiSt);
-    return;
-}
-
 static int s_appliedTheme = -1;
 if (s_appliedTheme != uiSt.theme) {
     aeroui::applyTheme(uiSt.theme);
     s_appliedTheme = uiSt.theme;
+}
+
+if (aeroStartScreen) {
+    startscreen::draw(uiSt);
+    return;
 }
 
 const UiLayoutRects L = uiLayoutCompute(uiSt, W, H);
@@ -568,9 +568,11 @@ if (L.props.valid()) {
 
 
 // Language selector — always on top
+    ImGui::PushItemWidth(std::max(100.0f, ImGui::GetContentRegionAvail().x * 0.52f));
     drawModelSetupPanels(pal);
     drawModelVizPanels(pal, uiFontScale);
     drawModelSolverPanels(pal);
+    ImGui::PopItemWidth();
     }
     // ===== конец панели «Модель» =====
     uiDockEndPanel();

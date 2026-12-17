@@ -220,9 +220,10 @@ inline void uiDockDrawSplitters(UiLayoutState& st, const UiLayoutRects& L) {
 inline bool uiDockWorkspaceTabs(UiLayoutState& st) {
     bool changed = false;
     const aeroui::ThemePalette& pal = aeroui::themePalette(st.theme);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
     for (int i = 0; i < UI_WORKSPACE_COUNT; ++i) {
         if (i > 0) ImGui::SameLine(0.0f, 4.0f);
-        const float w = (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f;
+        const float w = (ImGui::GetContentRegionAvail().x - (UI_WORKSPACE_COUNT - 1 - i) * 4.0f) / (float)(UI_WORKSPACE_COUNT - i);
         const bool styled = (st.workspace == i);
         if (styled) {
             ImGui::PushStyleColor(ImGuiCol_Button, pal.accent);
@@ -238,6 +239,7 @@ inline bool uiDockWorkspaceTabs(UiLayoutState& st) {
         if (styled) ImGui::PopStyleColor(4);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", uiWorkspaceHint(i));
     }
+    ImGui::PopStyleVar();
     return changed;
 }
 

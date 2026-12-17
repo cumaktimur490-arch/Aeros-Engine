@@ -718,8 +718,8 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
 
     // 1) SolidWorks Heads-up View Toolbar (внутри 3D-окна, сверху по центру)
-    if (vp.w >= 400.0f && vp.h >= 220.0f) {
-        const float barW = 356.0f;
+    if (vp.w >= 420.0f && vp.h >= 220.0f) {
+        const float barW = 392.0f;
         const float barH = 32.0f;
         const float bx = vp.x + (vp.w - barW) * 0.5f;
         const float by = vp.y + 8.0f;
