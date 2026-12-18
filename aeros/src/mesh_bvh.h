@@ -35,14 +35,17 @@ struct Triangle {
     glm::vec3 v0, v1, v2;
     glm::vec3 minB, maxB;
     glm::vec3 centroid;
+    int origIndex = -1;
 };
 
-inline Triangle makeTriangle(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+inline Triangle makeTriangle(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c,
+                             int origIdx = -1) {
     Triangle t;
     t.v0 = a; t.v1 = b; t.v2 = c;
     t.minB = glm::min(a, glm::min(b, c));
     t.maxB = glm::max(a, glm::max(b, c));
     t.centroid = (a + b + c) * (1.0f / 3.0f);
+    t.origIndex = origIdx;
     return t;
 }
 
@@ -157,6 +160,75 @@ public:
             }
         }
         return hits;
+    }
+
+    // Ближайшее попадание луча в поверхность меша (t > 1e-6 && t < maxDist).
+    // Возвращает true, заполняет t, точку, геометрическую нормаль и исходный индекс треугольника.
+    bool raycastClosest(const glm::vec3& origin, const glm::vec3& dir,
+                        float& outT, glm::vec3& outPoint, glm::vec3& outNormal,
+                        int* outTriIndex = nullptr, float maxDist = 1e30f) const {
+        if (nodes_.empty()) return false;
+        const float dirLen = glm::length(dir);
+        if (!(dirLen > 1e-12f) || !std::isfinite(dirLen)) return false;
+        const glm::vec3 d = dir / dirLen;
+        const glm::vec3 invDir(
+            (d.x != 0.0f) ? 1.0f / d.x : std::numeric_limits<float>::infinity(),
+            (d.y != 0.0f) ? 1.0f / d.y : std::numeric_limits<float>::infinity(),
+            (d.z != 0.0f) ? 1.0f / d.z : std::numeric_limits<float>::infinity());
+
+        struct Entry { int node; float tNear; };
+        Entry stack[96];
+        int sp = 0;
+        float t0, t1;
+        if (!slab(origin, invDir, nodes_[0], t0, t1)) return false;
+
+        double bestT = (double)maxDist;
+        int bestIdx = -1;
+        glm::vec3 bestN(0.0f, 1.0f, 0.0f);
+        stack[sp++] = {0, t0};
+
+        while (sp > 0) {
+            const Entry e = stack[--sp];
+            if ((double)e.tNear >= bestT) continue;
+            const Node& n = nodes_[e.node];
+            if (n.count > 0) {
+                for (int i = 0; i < n.count; ++i) {
+                    const Triangle& tri = tris_[n.start + i];
+                    double tHit = 0.0;
+                    if (rayTriangle(origin, d, tri.v0, tri.v1, tri.v2, 1e-6, bestT, &tHit)) {
+                        bestT = tHit;
+                        bestIdx = tri.origIndex;
+                        glm::vec3 gn = glm::cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+                        float gl = glm::length(gn);
+                        bestN = (gl > 1e-12f) ? (gn / gl) : glm::vec3(0.0f, 1.0f, 0.0f);
+                    }
+                }
+                continue;
+            }
+            float a0, a1, b0, b1;
+            const bool hitA = slab(origin, invDir, nodes_[n.left], a0, a1) && (double)a0 < bestT;
+            const bool hitB = slab(origin, invDir, nodes_[n.right], b0, b1) && (double)b0 < bestT;
+            if (hitA && hitB) {
+                if (a0 <= b0) {
+                    stack[sp++] = {n.right, b0};
+                    stack[sp++] = {n.left, a0};
+                } else {
+                    stack[sp++] = {n.left, a0};
+                    stack[sp++] = {n.right, b0};
+                }
+            } else if (hitA) {
+                stack[sp++] = {n.left, a0};
+            } else if (hitB) {
+                stack[sp++] = {n.right, b0};
+            }
+        }
+        if (bestIdx < 0 && !(bestT < (double)maxDist)) return false;
+        if (!(bestT < (double)maxDist)) return false;
+        outT = (float)bestT;
+        outPoint = origin + d * outT;
+        outNormal = bestN;
+        if (outTriIndex) *outTriIndex = bestIdx;
+        return true;
     }
 
     // -----------------------------------------------------

@@ -102,6 +102,7 @@ void caeRunMeshConvergence();
 
 bool caeExportCSV();
 bool caeExportReport();
+bool caeExportHtmlReport();
 bool caeSaveStudyPath(const std::string& path);
 bool caeSaveStudy();
 bool caeLoadStudyPath(const std::string& path);

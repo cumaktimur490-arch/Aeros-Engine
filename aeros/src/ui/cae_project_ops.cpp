@@ -21,6 +21,8 @@
 #include "timelapse.h"
 #include "camera_benchmark.h"
 #include "aero_ui_theme.h"
+#include "html_report.h"
+#include "version.h"
 
 FemMesh& caeMesh() { static FemMesh m; return m; }
 
@@ -649,6 +651,70 @@ bool caeExportReport() {
     f << text;
     if (!f.good()) { caeLog(2, "экспорт", "ошибка записи отчёта"); return false; }
     caeLog(0, "экспорт", "отчёт сохранён: %s (%zu байт)", path.c_str(), text.size());
+    return true;
+}
+
+bool caeExportHtmlReport() {
+    StudyProject& pr = studyProject();
+    std::string path = saveFileDialogNative("Aeros-Report.html");
+    if (path.empty()) { caeLog(1, "экспорт", "файл HTML-отчёта не выбран — экспорт отменён"); return false; }
+
+    HtmlReportCfdSummary cfd;
+    cfd.hasModel = !g_vertices.empty();
+    cfd.modelName = aeroModelPath.empty() ? std::string("Active Model") : aeroModelPath;
+    cfd.vertexCount = modelVertexCount;
+    cfd.boundsMin = minBB;
+    cfd.boundsMax = maxBB;
+
+    cfd.flowSpeed = flowSpeed;
+    cfd.azimuthDeg = flowAzimuth;
+    cfd.elevationDeg = flowElevation;
+    cfd.airDensity = airDensity;
+    cfd.airTempK = airTemperature;
+    cfd.airPressurePa = airPressure;
+    cfd.reynolds = (lbmInitialized && lbmReynolds > 0.0f) ? lbmReynolds : aeroReNumber;
+    const float sos = (speedOfSound > 1.0f) ? speedOfSound : 340.3f;
+    cfd.mach = std::fabs(flowSpeed) / sos;
+
+    cfd.lbmReady = lbmInitialized;
+    cfd.lbmNx = lbmNx; cfd.lbmNy = lbmNy; cfd.lbmNz = lbmNz;
+    cfd.lbmSteps = lbmCurrentStep;
+    cfd.lbmResRho = lbmResidualRho;
+    cfd.lbmResU = lbmResidualU;
+    cfd.dragN = dragMagnitude;
+    cfd.liftN = liftMagnitude;
+    cfd.momentNm = momentMagnitude;
+    cfd.clCd = liftToDragRatio;
+    cfd.refArea = (aeroRefArea > 1e-6f && std::isfinite(aeroRefArea)) ? aeroRefArea : 1.0f;
+    const float qInf = 0.5f * ((airDensity > 1e-4f) ? airDensity : 1.225f) *
+                       std::max(flowSpeed * flowSpeed, 1e-4f);
+    const float denom = qInf * cfd.refArea;
+    cfd.cd = (denom > 1e-6f) ? (dragMagnitude / denom) : 0.0f;
+    cfd.cl = (denom > 1e-6f) ? (liftMagnitude / denom) : 0.0f;
+    cfd.cpCenter = centerOfPressure;
+
+    if (cfd.hasModel) cfd.meshAudit = meshDoctorAnalyze(g_vertices);
+    cfd.probes = aeroProbeState().pinned;
+
+    const int nTl = timelapseFrameCount();
+    if (nTl >= 2) {
+        const int step = std::max(1, nTl / 120);
+        for (int i = 0; i < nTl; i += step) {
+            TLFrame tf;
+            if (timelapseGetFrame(i, &tf)) {
+                const float dMag = std::sqrt(tf.drag[0] * tf.drag[0] +
+                                             tf.drag[1] * tf.drag[1] +
+                                             tf.drag[2] * tf.drag[2]);
+                cfd.convergenceSeries.push_back(dMag);
+            }
+        }
+    }
+
+    if (!writeEngineeringHtmlReportFile(path, cfd, &pr, &caeMesh(), AEROS_VERSION_STRING)) {
+        caeLog(2, "экспорт", "не удалось сохранить HTML-отчёт: %s", path.c_str());
+        return false;
+    }
+    caeLog(0, "экспорт", "инженерный HTML-отчёт сохранён: %s", path.c_str());
     return true;
 }
 

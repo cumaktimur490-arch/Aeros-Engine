@@ -36,8 +36,8 @@ CAE_UI_SRCS := $(SRC)/ui/cae_project_ops.cpp $(SRC)/ui/cae_study_panel.cpp \
 
 IMGUI := $(SRC)/imgui
 
-.PHONY: all bench timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim clean
-all: timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim
+.PHONY: all bench timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim tools clean
+all: timelapse lbm physclock fem ui aeros_ui settings vulkan startup glyphs hotkeys validate openurl voxel stl physref thermal physsim tools
 
 timelapse:
 	g++ $(CXXFLAGS) timelapse_headless.cpp $(SRC)/timelapse.cpp $(SRC)/debug_log.cpp \
@@ -192,3 +192,9 @@ physsim:
 	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
 	    -o /tmp/aeros-test-physsim -pthread
 	/tmp/aeros-test-physsim
+
+tools:
+	g++ $(CXXFLAGS) engineering_tools_headless.cpp $(LBM_SRCS) $(SRC)/thermal_lbm.cpp \
+	    $(SRC)/flow_field.cpp $(SRC)/voxel_grid.cpp $(SRC)/atmosphere.cpp $(COMMON) \
+	    -o /tmp/aeros-test-tools -pthread
+	/tmp/aeros-test-tools

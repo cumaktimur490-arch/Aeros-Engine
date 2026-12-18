@@ -684,6 +684,20 @@ int main(int argc, char** argv) {
         }
         std::remove(g_savePath.c_str());
 
+        g_savePath = "/tmp/aeros-ui-test-report.html";
+        std::remove(g_savePath.c_str());
+        const bool repHtml = caeExportHtmlReport();
+        check(repHtml, "HTML-отчёт по исследованию из оболочки выполнен");
+        {
+            std::ifstream f(g_savePath);
+            std::stringstream ss; ss << f.rdbuf();
+            const std::string html = ss.str();
+            check(html.find("<!DOCTYPE html>") != std::string::npos &&
+                  html.find("<svg") != std::string::npos,
+                  "HTML-отчёт оболочки содержит DOCTYPE и встроенный SVG-график");
+        }
+        std::remove(g_savePath.c_str());
+
         // сохранение и загрузка исследования
         g_savePath = "/tmp/aeros-ui-test-study.aerosproj";
         std::remove(g_savePath.c_str());

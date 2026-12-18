@@ -87,6 +87,8 @@ void caeDrawMainMenu(UiLayoutState& st) {
             if (ImGui::MenuItem(_TR("Export results to CSV…", "Экспорт результатов в CSV…"), nullptr, false, haveRes))
                 caeExportCSV();
             if (ImGui::MenuItem(_TR("Export report (TXT)…", "Экспорт отчёта (TXT)…"), nullptr)) caeExportReport();
+            if (ImGui::MenuItem(_TR("Export engineering report (HTML)…", "Экспорт инженерного отчёта (HTML)…"), nullptr))
+                caeExportHtmlReport();
             ImGui::Separator();
             if (ImGui::MenuItem(_TR("Exit", "Выход"), nullptr)) {
                 caeLog(0, "интерфейс", "выход из программы по команде меню");

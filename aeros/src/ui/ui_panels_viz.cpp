@@ -33,6 +33,9 @@
 #include "lang.h"
 #include "cae_ui.h"
 #include "aero_ui_theme.h"
+#include "naca_airfoil.h"
+#include "mesh_doctor.h"
+#include "aero_probe.h"
 #include "aero_ui_widgets.h"
 #include "aero_workbench.h"
 #include "start_screen.h"
@@ -504,6 +507,97 @@ if (uiSelectedLeaf == 15 && ImGui::CollapsingHeader(_TR("Model & Display", "Мо
     }
     if (ImGui::Button(_TR("Clean 3D Shot (No UI, Ctrl+Shift+S)", "Чистый 3D-снимок (без UI, Ctrl+Shift+S)"))) {
         aeroCleanScreenshotRequested = true;
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("Mesh Doctor (Quality & Repair)", "Mesh Doctor (проверка и ремонт сетки)"));
+    static MeshAuditReport s_meshAudit;
+    static uint64_t s_meshAuditRev = 0xFFFFFFFFFFFFFFFFULL;
+    static size_t s_meshAuditVerts = 0;
+    if (!g_vertices.empty() && (s_meshAuditRev != g_modelMeshRevision || s_meshAuditVerts != g_vertices.size())) {
+        s_meshAudit = meshDoctorAnalyze(g_vertices);
+        s_meshAuditRev = g_modelMeshRevision;
+        s_meshAuditVerts = g_vertices.size();
+    }
+    if (!g_vertices.empty()) {
+        if (s_meshAudit.isWatertight()) {
+            ImGui::TextColored(pal.okCol, "%s", _TR("Status: Watertight mesh", "Статус: герметичная сетка"));
+        } else {
+            ImGui::TextColored(pal.warnCol, _TR("Open edges: %d | Non-manifold: %d | Flipped: %d",
+                                                "Открытых рёбер: %d | Не-manifold: %d | Инверс.: %d"),
+                               s_meshAudit.boundaryEdges, s_meshAudit.nonManifoldEdges,
+                               s_meshAudit.inconsistentEdges);
+        }
+        ImGui::TextDisabled(_TR("Tris: %d | Area: %.3f m2 | Vol: %.4f m3 | Deg: %d",
+                                "Треуг.: %d | Площадь: %.3f м2 | Объём: %.4f м3 | Вырож.: %d"),
+                            s_meshAudit.triangleCount, s_meshAudit.surfaceArea,
+                            s_meshAudit.signedVolume, s_meshAudit.degenerateCount);
+        if (ImGui::Button(_TR("Re-check Mesh", "Проверить сетку"))) {
+            s_meshAudit = meshDoctorAnalyze(g_vertices);
+            s_meshAuditRev = g_modelMeshRevision;
+            s_meshAuditVerts = g_vertices.size();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_TR("Repair & Fill Holes", "Починить и залатать"))) {
+            if (repairActiveMesh(true)) {
+                caeSyncGeometry();
+                s_meshAudit = meshDoctorAnalyze(g_vertices);
+                s_meshAuditRev = g_modelMeshRevision;
+                s_meshAuditVerts = g_vertices.size();
+                debugLogAction("сетка", "выполнен ремонт Mesh Doctor");
+            }
+        }
+    } else {
+        ImGui::TextDisabled("%s", _TR("Load a model to inspect mesh quality.", "Загрузите модель для проверки сетки."));
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("NACA 4-Digit Wing Generator", "Генератор крыла NACA 4-digit"));
+    static NacaWingConfig s_panelNaca;
+    ImGui::InputText(_TR("NACA Code", "Код NACA"), s_panelNaca.code, sizeof(s_panelNaca.code));
+    ImGui::DragFloat(_TR("Root Chord (m)", "Корн. хорда (м)"), &s_panelNaca.rootChord, 0.05f, 0.2f, 20.0f, "%.2f");
+    ImGui::DragFloat(_TR("Wing Span (m)", "Размах (м)"), &s_panelNaca.span, 0.1f, 0.5f, 40.0f, "%.2f");
+    ImGui::DragFloat(_TR("Taper Ratio", "Сужение"), &s_panelNaca.taperRatio, 0.02f, 0.15f, 1.5f, "%.2f");
+    ImGui::DragFloat(_TR("Sweep (deg)", "Стреловидность (град)"), &s_panelNaca.sweepDeg, 0.5f, -30.0f, 55.0f, "%.1f");
+    ImGui::DragFloat(_TR("Twist (deg)", "Крутка (град)"), &s_panelNaca.twistDeg, 0.25f, -15.0f, 15.0f, "%.1f");
+    ImGui::DragFloat(_TR("AoA (deg)", "Угол атаки (град)"), &s_panelNaca.aoaDeg, 0.5f, -20.0f, 25.0f, "%.1f");
+    if (ImGui::Button(_TR("Generate NACA Wing", "Построить крыло NACA"))) {
+        if (loadGeneratedWing(s_panelNaca)) {
+            caeSyncGeometry();
+            debugLogAction("модель", "сгенерировано крыло NACA %s", s_panelNaca.code);
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextUnformatted(_TR("3D Flow Probe & 3D Ruler", "3D-зонд потока и 3D-рулетка"));
+    {
+        AeroProbeToolState& prb = aeroProbeState();
+        AeroMeasureState& ms = aeroMeasureState();
+        if (ImGui::Checkbox(_TR("3D Probe Mode", "Режим 3D-зонда"), &prb.active)) {
+            if (prb.active) ms.active = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox(_TR("3D Ruler Mode", "Режим 3D-рулетки"), &ms.active)) {
+            if (ms.active) prb.active = false;
+        }
+        if (ms.hasStart) {
+            const glm::vec3 d = ms.delta();
+            const float dist = ms.distance();
+            ImGui::Text(_TR("Ruler: d = %.4f m (dx %.3f, dy %.3f, dz %.3f)",
+                            "Рулетка: d = %.4f м (dx %.3f, dy %.3f, dz %.3f)"),
+                        dist, d.x, d.y, d.z);
+            if (ImGui::SmallButton(_TR("Clear Ruler", "Сбросить замер"))) ms.clear();
+        }
+        if (!prb.pinned.empty()) {
+            ImGui::Text(_TR("Pinned Probes: %zu", "Закреплено проб: %zu"), prb.pinned.size());
+            ImGui::SameLine();
+            if (ImGui::SmallButton(_TR("Clear Probes", "Очистить пробы"))) prb.pinned.clear();
+            for (size_t i = 0; i < prb.pinned.size(); ++i) {
+                const AeroProbeSample& ps = prb.pinned[i];
+                ImGui::TextDisabled("#%zu: (%.2f, %.2f, %.2f) |V|=%.2f m/s Cp=%.3f",
+                                    i + 1, ps.worldPos.x, ps.worldPos.y, ps.worldPos.z, ps.speed, ps.cp);
+            }
+        }
     }
 
     ImGui::Separator();

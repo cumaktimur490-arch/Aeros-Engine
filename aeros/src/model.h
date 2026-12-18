@@ -7,6 +7,8 @@
 #include <string>
 #include <glm/glm.hpp>
 
+struct NacaWingConfig;
+
 bool loadModel(const std::string& path);
 
 // v1.34.0 — демонстрационное тело без файла (главное меню / стартовый экран).
@@ -15,6 +17,13 @@ bool loadModel(const std::string& path);
 // решатель, частицы. Возвращает false, если геометрию построить не удалось
 // (тогда сцена не меняется).
 bool loadDemoBody(int kind);
+
+// Генератор параметрического крыла NACA 4-digit (см. naca_airfoil.h).
+bool loadGeneratedWing(const NacaWingConfig& cfg);
+
+// Ремонт активной сетки (Mesh Doctor): удаление вырожденных треугольников,
+// закрытие отверстий и выравнивание внешних нормалей с перестройкой сцены.
+bool repairActiveMesh(bool fillHoles = true);
 
 // Повторная загрузка текущей модели (STL или демо-тела) с новым разрешением сетки.
 bool reloadActiveModel();

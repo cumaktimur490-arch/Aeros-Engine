@@ -33,6 +33,9 @@
 #include "aero_ui_theme.h"
 #include "aero_ui_widgets.h"
 #include "cae_ui.h"
+#include "aero_probe.h"
+#include "naca_airfoil.h"
+#include "mesh_doctor.h"
 
 namespace aeroui {
 
@@ -232,6 +235,42 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
                 openFileAction();
             }
             ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_naca", IconKind::Mesh, _TR("NACA Wing", "Крыло NACA"), false, st.theme,
+                              _TR("Generate parametric NACA 4-digit wing", "Сгенерировать параметрическое крыло NACA"))) {
+                ImGui::OpenPopup("##NacaGeneratorPopup");
+            }
+            if (ImGui::BeginPopup("##NacaGeneratorPopup")) {
+                static NacaWingConfig s_nacaCfg;
+                ImGui::TextUnformatted(_TR("NACA 4-Digit Wing Generator", "Генератор крыла NACA 4-digit"));
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::InputText(_TR("Profile (MPXX)", "Профиль (MPXX)"), s_nacaCfg.code, sizeof(s_nacaCfg.code));
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::DragFloat(_TR("Root chord (m)", "Корн. хорда (м)"), &s_nacaCfg.rootChord, 0.05f, 0.2f, 10.0f, "%.2f");
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::DragFloat(_TR("Span (m)", "Размах (м)"), &s_nacaCfg.span, 0.1f, 0.5f, 30.0f, "%.2f");
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::DragFloat(_TR("Taper ratio", "Сужение"), &s_nacaCfg.taperRatio, 0.02f, 0.2f, 1.5f, "%.2f");
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::DragFloat(_TR("Sweep (deg)", "Стреловидность"), &s_nacaCfg.sweepDeg, 0.5f, -30.0f, 55.0f, "%.1f");
+                ImGui::SetNextItemWidth(110.0f);
+                ImGui::DragFloat(_TR("AoA (deg)", "Угол атаки"), &s_nacaCfg.aoaDeg, 0.5f, -20.0f, 25.0f, "%.1f");
+                if (ImGui::Button(_TR("Build Wing", "Построить крыло"))) {
+                    if (loadGeneratedWing(s_nacaCfg)) {
+                        caeSyncGeometry();
+                        st.workspace = 0;
+                    }
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("2412")) std::snprintf(s_nacaCfg.code, sizeof(s_nacaCfg.code), "2412");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("0012")) std::snprintf(s_nacaCfg.code, sizeof(s_nacaCfg.code), "0012");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("4415")) std::snprintf(s_nacaCfg.code, sizeof(s_nacaCfg.code), "4415");
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
             if (toolbarButton("cm_sync", IconKind::Reset, _TR("Rebuild", "Перестроить"), false, st.theme,
                               _TR("Rebuild geometry & voxel mesh", "Перестроить воксельную сетку модели"))) {
                 caeSyncGeometry();
@@ -240,6 +279,11 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
             if (toolbarButton("cm_shot", IconKind::Camera, _TR("Capture", "Снимок"), false, st.theme,
                               _TR("Save viewport screenshot (F5)", "Сохранить снимок окна (F5)"))) {
                 aeroScreenshotRequested = true;
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_html", IconKind::Spreadsheet, _TR("HTML Report", "Отчёт HTML"), false, st.theme,
+                              _TR("Export standalone HTML report with SVG plots", "Экспорт инженерного HTML-отчёта с графиками"))) {
+                caeExportHtmlReport();
             }
 
             drawSep(24.0f);
@@ -313,6 +357,10 @@ inline void drawParaViewToolbar(UiLayoutState& st) {
             ImGui::SameLine(0.0f, 4.0f);
             if (toolbarButton("cm_st_csv", IconKind::Apply, _TR("Export CSV", "Экспорт CSV"), false, st.theme)) {
                 caeExportCSV();
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            if (toolbarButton("cm_st_html", IconKind::Spreadsheet, _TR("HTML Report", "Отчёт HTML"), false, st.theme)) {
+                caeExportHtmlReport();
             }
         } else if (cmTab == 2) {
             // Поток (LBM)
@@ -719,7 +767,8 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
 
     // 1) SolidWorks Heads-up View Toolbar (внутри 3D-окна, сверху по центру)
     if (vp.w >= 420.0f && vp.h >= 220.0f) {
-        const float barW = 392.0f;
+        const bool showProbeMeas = (vp.w >= 550.0f);
+        const float barW = showProbeMeas ? 516.0f : 392.0f;
         const float barH = 32.0f;
         const float bx = vp.x + (vp.w - barW) * 0.5f;
         const float by = vp.y + 8.0f;
@@ -774,6 +823,22 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
             if (toolbarButton("hu_ax", IconKind::Split, nullptr, showAxes, themeId,
                               _TR("Coordinate triad", "Триада осей"))) {
                 showAxes = !showAxes;
+            }
+            if (showProbeMeas) {
+                AeroProbeToolState& prb = aeroProbeState();
+                AeroMeasureState& ms = aeroMeasureState();
+                ImGui::SameLine(0.0f, 8.0f);
+                if (toolbarButton("hu_probe", IconKind::Forces, _TR("Probe", "Зонд"), prb.active, themeId,
+                                  _TR("Interactive 3D Flow Probe (click to pin)", "Интерактивный 3D-зонд потока (ЛКМ — закрепить)"))) {
+                    prb.active = !prb.active;
+                    if (prb.active) ms.active = false;
+                }
+                ImGui::SameLine(0.0f, 4.0f);
+                if (toolbarButton("hu_meas", IconKind::Slice, _TR("Measure", "Рулетка"), ms.active, themeId,
+                                  _TR("3D Ruler (2 clicks to measure distance)", "3D-рулетка (2 клика по модели)"))) {
+                    ms.active = !ms.active;
+                    if (ms.active) prb.active = false;
+                }
             }
         }
         ImGui::End();
@@ -839,6 +904,142 @@ inline void drawViewportOverlays(const UiRect& vp, int themeId) {
             char lbl[32];
             std::snprintf(lbl, sizeof(lbl), "%.2f", val);
             dl->AddText(ImVec2(x0 + barW + 8.0f, ty), toU32(p.textPrimary), lbl);
+        }
+    }
+
+    // 4) Интерактивный 3D-зонд и 3D-рулетка
+    AeroProbeToolState& prb = aeroProbeState();
+    AeroMeasureState& ms = aeroMeasureState();
+    const ImGuiIO& io = ImGui::GetIO();
+    const float dispW = io.DisplaySize.x;
+    const float dispH = io.DisplaySize.y;
+
+    const bool mouseInVp = (io.MousePos.x >= vp.x && io.MousePos.x <= vp.x + vp.w &&
+                            io.MousePos.y >= vp.y && io.MousePos.y <= vp.y + vp.h);
+    const bool uiBlocksClick = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) ||
+                               ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
+
+    if ((prb.active || ms.active) && !g_vertices.empty() && mouseInVp && !uiBlocksClick &&
+        dispW > 1.0f && dispH > 1.0f) {
+        glm::vec3 rOrig(0.0f), rDir(0.0f, 0.0f, -1.0f);
+        if (aeroBuildScreenRay(io.MousePos.x, io.MousePos.y, dispW, dispH,
+                               cameraPos, cameraFront, cameraUp, fov, maxDim, rOrig, rDir)) {
+            if (prb.active) {
+                prb.hover = aeroProbeAlongRay(aeroSurfacePicker(), g_vertices, g_modelMeshRevision,
+                                              rOrig, rDir, showSlicePlane || aeroShowSlice,
+                                              aeroSliceAxis, aeroSlicePos);
+                if (prb.hover.valid && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    if (prb.pinned.size() >= 12) prb.pinned.erase(prb.pinned.begin());
+                    prb.pinned.push_back(prb.hover);
+                }
+            } else if (ms.active) {
+                const AeroProbeSample hit = aeroProbeAlongRay(
+                    aeroSurfacePicker(), g_vertices, g_modelMeshRevision,
+                    rOrig, rDir, showSlicePlane || aeroShowSlice, aeroSliceAxis, aeroSlicePos);
+                ms.hasHover = hit.valid;
+                if (hit.valid) {
+                    ms.hoverPos = hit.worldPos;
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        if (!ms.hasStart || ms.hasEnd) {
+                            ms.p0 = hit.worldPos;
+                            ms.hasStart = true;
+                            ms.hasEnd = false;
+                        } else {
+                            ms.p1 = hit.worldPos;
+                            ms.hasEnd = true;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (prb.active) {
+        prb.hover.valid = false;
+    }
+
+    // Отрисовка закреплённых точек 3D-зонда
+    for (size_t i = 0; i < prb.pinned.size(); ++i) {
+        float sx = 0.0f, sy = 0.0f;
+        if (!aeroProjectWorldToScreen(prb.pinned[i].worldPos, dispW, dispH,
+                                      cameraPos, cameraFront, cameraUp, fov, maxDim, sx, sy))
+            continue;
+        if (sx < vp.x || sx > vp.x + vp.w || sy < vp.y || sy > vp.y + vp.h) continue;
+        dl->AddCircleFilled(ImVec2(sx, sy), 5.0f, IM_COL32(255, 196, 0, 240));
+        dl->AddCircle(ImVec2(sx, sy), 5.5f, IM_COL32(20, 24, 32, 255), 16, 1.5f);
+        char tag[64];
+        std::snprintf(tag, sizeof(tag), "#%zu  |V|=%.1f  Cp=%.2f",
+                      i + 1, prb.pinned[i].speed, prb.pinned[i].cp);
+        const ImVec2 tsz = ImGui::CalcTextSize(tag);
+        const ImVec2 b0(sx + 8.0f, sy - 10.0f);
+        const ImVec2 b1(b0.x + tsz.x + 10.0f, b0.y + tsz.y + 6.0f);
+        dl->AddRectFilled(b0, b1, toU32(p.overlayBg), 3.0f);
+        dl->AddRect(b0, b1, toU32(p.overlayBorder), 3.0f);
+        dl->AddText(ImVec2(b0.x + 5.0f, b0.y + 3.0f), toU32(p.textPrimary), tag);
+    }
+
+    // Отрисовка живого тултипа 3D-зонда под курсором
+    if (prb.active && prb.hover.valid) {
+        float sx = 0.0f, sy = 0.0f;
+        if (aeroProjectWorldToScreen(prb.hover.worldPos, dispW, dispH,
+                                      cameraPos, cameraFront, cameraUp, fov, maxDim, sx, sy)) {
+            dl->AddCircle(ImVec2(sx, sy), 6.5f, IM_COL32(15, 108, 189, 255), 20, 2.0f);
+            char l1[96], l2[96], l3[96];
+            std::snprintf(l1, sizeof(l1), "%s  (%.3f, %.3f, %.3f) m",
+                          prb.hover.hitModel ? _TR("Surface", "Поверхность") : _TR("Slice", "Срез"),
+                          prb.hover.worldPos.x, prb.hover.worldPos.y, prb.hover.worldPos.z);
+            std::snprintf(l2, sizeof(l2), "|V| = %.2f m/s (M %.3f)  |  Cp = %.3f",
+                          prb.hover.speed, prb.hover.mach, prb.hover.cp);
+            std::snprintf(l3, sizeof(l3), "p = %.1f Pa  |  T = %.1f K",
+                          prb.hover.pressurePa, prb.hover.temperatureK);
+            const ImVec2 s1 = ImGui::CalcTextSize(l1);
+            const ImVec2 s2 = ImGui::CalcTextSize(l2);
+            const ImVec2 s3 = ImGui::CalcTextSize(l3);
+            const float bw = (std::max)(s1.x, (std::max)(s2.x, s3.x)) + 16.0f;
+            const float bh = s1.y + s2.y + s3.y + 18.0f;
+            float bx = sx + 14.0f;
+            float by = sy + 14.0f;
+            if (bx + bw > vp.x + vp.w - 6.0f) bx = sx - bw - 14.0f;
+            if (by + bh > vp.y + vp.h - 6.0f) by = sy - bh - 14.0f;
+            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), toU32(p.overlayBg), 4.0f);
+            dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), toU32(p.accent), 4.0f);
+            dl->AddText(ImVec2(bx + 8.0f, by + 5.0f), toU32(p.textMuted), l1);
+            dl->AddText(ImVec2(bx + 8.0f, by + 8.0f + s1.y), toU32(p.textPrimary), l2);
+            dl->AddText(ImVec2(bx + 8.0f, by + 11.0f + s1.y + s2.y), toU32(p.textPrimary), l3);
+        }
+    }
+
+    // Отрисовка 3D-рулетки (линия замера и расстояние)
+    if (ms.active || ms.hasStart) {
+        if (ms.active && ms.hasHover && !ms.hasStart) {
+            float hx = 0.0f, hy = 0.0f;
+            if (aeroProjectWorldToScreen(ms.hoverPos, dispW, dispH,
+                                          cameraPos, cameraFront, cameraUp, fov, maxDim, hx, hy)) {
+                dl->AddCircle(ImVec2(hx, hy), 6.0f, IM_COL32(22, 163, 74, 240), 16, 2.0f);
+            }
+        }
+        if (ms.hasStart) {
+            const glm::vec3 endPt = ms.hasEnd ? ms.p1 : (ms.hasHover ? ms.hoverPos : ms.p0);
+            float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+            const bool ok0 = aeroProjectWorldToScreen(ms.p0, dispW, dispH, cameraPos, cameraFront, cameraUp, fov, maxDim, x0, y0);
+            const bool ok1 = aeroProjectWorldToScreen(endPt, dispW, dispH, cameraPos, cameraFront, cameraUp, fov, maxDim, x1, y1);
+            if (ok0 && ok1) {
+                const ImU32 lineCol = IM_COL32(22, 163, 74, 255);
+                dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), lineCol, 2.5f);
+                dl->AddCircleFilled(ImVec2(x0, y0), 4.5f, lineCol);
+                dl->AddCircleFilled(ImVec2(x1, y1), 4.5f, lineCol);
+                const glm::vec3 dlt = endPt - ms.p0;
+                const float dist = glm::length(dlt);
+                char mtxt[96];
+                std::snprintf(mtxt, sizeof(mtxt), "d = %.4f m  (dx %.3f, dy %.3f, dz %.3f)",
+                              dist, dlt.x, dlt.y, dlt.z);
+                const ImVec2 tsz = ImGui::CalcTextSize(mtxt);
+                const float mx = 0.5f * (x0 + x1) - tsz.x * 0.5f - 6.0f;
+                const float my = 0.5f * (y0 + y1) - tsz.y * 0.5f - 18.0f;
+                dl->AddRectFilled(ImVec2(mx, my), ImVec2(mx + tsz.x + 12.0f, my + tsz.y + 6.0f),
+                                  toU32(p.overlayBg), 4.0f);
+                dl->AddRect(ImVec2(mx, my), ImVec2(mx + tsz.x + 12.0f, my + tsz.y + 6.0f),
+                            lineCol, 4.0f);
+                dl->AddText(ImVec2(mx + 6.0f, my + 3.0f), toU32(p.textPrimary), mtxt);
+            }
         }
     }
 }

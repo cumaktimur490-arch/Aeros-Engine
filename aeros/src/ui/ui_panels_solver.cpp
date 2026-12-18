@@ -573,6 +573,10 @@ if (uiSelectedLeaf == 17 && ImGui::CollapsingHeader(_TR("Compute Backend & Expor
         aeroCSVExportRequested = true;
         debugLogAction("кнопка", "экспорт сил в CSV (запрошен)");
     }
+    ImGui::SameLine();
+    if (ImGui::Button(_TR("Export HTML Report", "HTML-отчёт"))) {
+        caeExportHtmlReport();
+    }
     static std::string s_vtkExportMsg;
     static bool s_vtkBinary = true;
     ImGui::Checkbox(_TR("Binary Base64 VTK (compact)", "Бинарный Base64 VTK (компактный)"), &s_vtkBinary);

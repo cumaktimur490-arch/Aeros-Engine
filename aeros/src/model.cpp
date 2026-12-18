@@ -15,6 +15,8 @@
 #include "forces.h"
 #include "model.h"
 #include "demo_geometry.h"   // v1.34.0 — демо-тела главного меню
+#include "naca_airfoil.h"
+#include "mesh_doctor.h"
 #include "lbm.h"
 #include "atmosphere.h"
 #include "flow_field.h"
@@ -295,12 +297,40 @@ bool loadDemoBody(int kind) {
     return true;
 }
 
+static NacaWingConfig g_lastNacaWingCfg;
+
+bool loadGeneratedWing(const NacaWingConfig& cfg) {
+    std::vector<float> vertices, normals;
+    if (!nacaBuildWingMesh(cfg, vertices, normals)) {
+        DBG_ERROR("не удалось построить крыло NACA %s", cfg.code);
+        return false;
+    }
+    g_lastNacaWingCfg = cfg;
+    char label[128];
+    std::snprintf(label, sizeof(label), "naca:NACA-%s", cfg.code);
+    if (!applyLoadedGeometry(vertices, normals, label, 1.0f)) return false;
+    aeroModelPath = label;
+    return true;
+}
+
+bool repairActiveMesh(bool fillHoles) {
+    if (g_vertices.size() < 9) return false;
+    std::vector<float> verts = g_vertices;
+    std::vector<float> norms = g_normals;
+    const MeshAuditReport rep = meshDoctorRepair(verts, norms, fillHoles);
+    if (!rep.valid() || verts.size() < 9) return false;
+    const std::string label = aeroModelPath.empty() ? std::string("repaired") : aeroModelPath;
+    if (!applyLoadedGeometry(verts, norms, label, 1.0f)) return false;
+    return true;
+}
+
 bool reloadActiveModel() {
     if (aeroModelPath.empty()) return false;
     if (aeroModelPath == "demo:Sphere")  return loadDemoBody((int)demogeom::Body::Sphere);
     if (aeroModelPath == "demo:Wing")    return loadDemoBody((int)demogeom::Body::Wing);
     if (aeroModelPath == "demo:Airship") return loadDemoBody((int)demogeom::Body::Airship);
     if (aeroModelPath.rfind("demo:", 0) == 0) return loadDemoBody((int)demogeom::Body::Sphere);
+    if (aeroModelPath.rfind("naca:", 0) == 0) return loadGeneratedWing(g_lastNacaWingCfg);
     return loadModel(aeroModelPath);
 }
 
